@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'detalle_orden_screen.dart';
 
 class MantenimientoScreen extends StatefulWidget {
   const MantenimientoScreen({super.key});

@@ -1,9 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
+import '../../widgets/chatbot_avatar.dart';
 import '../../config/routes.dart';
 import '../../models/user_model.dart';
+import '../../services/abrir_aviso.dart';
+import '../../services/aviso_service.dart';
+import 'historial_equipo_screen.dart';
+import 'mis_asignaciones_screen.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  DASHBOARD BIOMÉDICO — Con BottomNavigationBar
@@ -19,44 +26,211 @@ class DashboardBiomedicoScreen extends StatefulWidget {
 class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
   int _tab = 0;
   UserModel? _usuario;
-  int _pendientes  = 0;
-  int _resueltas   = 0;
+  int _nuevas       = 0; // Pendientes sin técnico asignado
+  int _activas      = 0; // Asignadas a mí y aún no resueltas
+  int _resueltas    = 0;
   int _totalEquipos = 0;
+  int _noLeidas     = 0;
+  String? _error;
+  final _subs = <StreamSubscription>[];
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  // Solicitudes nuevas ya vistas; solo suenan las que llegan después.
+  final _avisadas = <String>{};
+  bool _primeraCarga = true;
+  bool _primeraCargaNotif = true;
+
+  // Mismos estados que la pestaña "Activas" de Mis Asignaciones.
+  static const _estadosActivos = [
+    'Asignada', 'En Proceso', 'En diagnóstico', 'Esperando repuesto',
+  ];
 
   @override
   void initState() {
     super.initState();
+    AvisoService.iniciar();
+    _escuchar();
     _cargarDatos();
   }
 
-  Future<void> _cargarDatos() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  void _mostrarError(Object _) {
+    if (!mounted) return;
+    setState(() => _error =
+        'No se pudieron cargar los datos. Revisa tu conexión.');
+  }
+
+  // ── Contadores en tiempo real ───────────────────────────────────────
+  void _escuchar() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    final uid = _uid;
+    if (uid == null) return;
+    final db = FirebaseFirestore.instance;
+
+    _subs.addAll([
+      db
+          .collection('incidencias')
+          .where('estado', isEqualTo: 'Pendiente')
+          .where('tecnicoId', isNull: true)
+          .snapshots()
+          .listen((s) {
+        if (mounted) setState(() => _nuevas = s.size);
+        _avisarNuevas(s);
+      }, onError: _mostrarError),
+      db
+          .collection('incidencias')
+          .where('tecnicoId', isEqualTo: uid)
+          .where('estado', whereIn: _estadosActivos)
+          .snapshots()
+          .listen((s) {
+        if (mounted) setState(() => _activas = s.size);
+        // Si una activa pasó a resuelta, el total de resueltas cambió.
+        _contarResueltas();
+      }, onError: _mostrarError),
+      db
+          .collection('notificaciones')
+          .doc(uid)
+          .collection('items')
+          .where('leido', isEqualTo: false)
+          .snapshots()
+          .listen((s) {
+        if (mounted) setState(() => _noLeidas = s.size);
+        _avisarNotificaciones(s);
+      }, onError: _mostrarError),
+    ]);
+  }
+
+  /// Suena por los avisos nuevos (mensajes de enfermería, etc.). Los de
+  /// tipo 'asignacion' ya sonaron por [_avisarNuevas].
+  void _avisarNotificaciones(QuerySnapshot<Map<String, dynamic>> s) {
+    if (_primeraCargaNotif) {
+      _primeraCargaNotif = false;
+      _avisadas.addAll(s.docs.map((d) => d.id));
+      return;
+    }
+    for (final c in s.docChanges) {
+      final d = c.doc.data() ?? {};
+      if (c.type != DocumentChangeType.added ||
+          d['tipo'] == 'asignacion' ||
+          !_avisadas.add(c.doc.id)) {
+        continue;
+      }
+      AvisoService.mostrar(c.doc.id.hashCode,
+          (d['titulo'] ?? 'MedControl').toString(),
+          (d['cuerpo'] ?? '').toString(),
+          payload: AbrirAviso.payload(
+            incidenciaId: d['incidenciaId'] as String?,
+            tipo: d['tipo'] as String?,
+            avisoId: c.doc.id,
+            instalacionId: d['instalacionId'] as String?,
+          ));
+    }
+  }
+
+  /// Suena una notificación por cada solicitud nueva que llega mientras la
+  /// app está abierta. Las que ya existían al entrar no suenan.
+  void _avisarNuevas(QuerySnapshot<Map<String, dynamic>> s) {
+    if (_primeraCarga) {
+      _primeraCarga = false;
+      _avisadas.addAll(s.docs.map((d) => d.id));
+      return;
+    }
+    for (final c in s.docChanges) {
+      if (c.type != DocumentChangeType.added || !_avisadas.add(c.doc.id)) {
+        continue;
+      }
+      final d      = c.doc.data() ?? {};
+      final equipo = (d['equipoNombre'] ?? 'Equipo').toString();
+      final tipo   = (d['tipo'] ?? '').toString();
+      final area   = (d['equipoArea'] ?? '').toString();
+      AvisoService.mostrar(
+        c.doc.id.hashCode,
+        'Nueva solicitud: $equipo',
+        [tipo, area].where((t) => t.isNotEmpty).join(' — '),
+        payload: AbrirAviso.payload(
+            incidenciaId: c.doc.id, tipo: 'asignacion'),
+      );
+    }
+  }
+
+  Future<void> _contarResueltas() async {
+    final uid = _uid;
     if (uid == null) return;
     try {
-      final results = await Future.wait([
-        FirebaseFirestore.instance.collection('usuarios').doc(uid).get(),
-        FirebaseFirestore.instance
-            .collection('incidencias')
-            .where('tecnicoId', isEqualTo: uid)
-            .where('estado', whereIn: ['Pendiente', 'Asignada', 'En Proceso'])
-            .get(),
-        FirebaseFirestore.instance
-            .collection('incidencias')
-            .where('tecnicoId', isEqualTo: uid)
-            .where('estado', whereIn: ['Resuelta', 'Cerrada'])
-            .get(),
-        FirebaseFirestore.instance.collection('equipos').get(),
-      ]);
+      final r = await FirebaseFirestore.instance
+          .collection('incidencias')
+          .where('tecnicoId', isEqualTo: uid)
+          .where('estado', whereIn: ['Resuelta', 'Cerrada'])
+          .count()
+          .get();
+      if (mounted) setState(() => _resueltas = r.count ?? 0);
+    } catch (e) {
+      _mostrarError(e);
+    }
+  }
+
+  // ── Perfil y totales (se recargan al deslizar hacia abajo) ──────────
+  Future<void> _cargarDatos() async {
+    final uid = _uid;
+    if (uid == null) return;
+    final db = FirebaseFirestore.instance;
+    try {
+      final userFut    = db.collection('usuarios').doc(uid).get();
+      final equiposFut = db.collection('equipos').count().get();
+      final resFut     = _contarResueltas();
+      final userDoc = await userFut;
+      final equipos = await equiposFut;
+      await resFut;
       if (!mounted) return;
       setState(() {
-        final userDoc = results[0] as DocumentSnapshot<Map<String, dynamic>>;
         if (userDoc.exists) _usuario = UserModel.fromFirestore(userDoc);
-        _pendientes  = (results[1] as QuerySnapshot).docs.length;
-        _resueltas   = (results[2] as QuerySnapshot).docs.length;
-        _totalEquipos= (results[3] as QuerySnapshot).docs.length;
+        _totalEquipos = equipos.count ?? 0;
       });
-    } catch (_) {}
+    } catch (e) {
+      _mostrarError(e);
+    }
+  }
+
+  Future<void> _recargar() async {
+    setState(() => _error = null);
+    _escuchar();
+    await _cargarDatos();
+  }
+
+  Future<void> _cerrarSesion(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cerrar sesión'),
+        content: const Text('¿Seguro que quieres cerrar sesión?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Cerrar sesión',
+                  style: TextStyle(color: AppColors.error))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await FirebaseAuth.instance.signOut();
+    if (context.mounted) {
+      Navigator.pushNamedAndRemoveUntil(
+          context, AppRoutes.login, (_) => false);
+    }
   }
 
   // ── Bottom nav ──────────────────────────────────────────────────────
@@ -94,11 +268,13 @@ class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
             cargo:        cargo,
             hospital:     hospital,
             inicial:      inicial,
-            pendientes:   _pendientes,
+            nuevas:       _nuevas,
+            activas:      _activas,
             resueltas:    _resueltas,
             totalEquipos: _totalEquipos,
+            error:        _error,
             scaffoldKey:  _scaffoldKey,
-            onRefresh:    _cargarDatos,
+            onRefresh:    _recargar,
           ),
           // ── Tab 1: Equipos ──
           _EquiposTab(),
@@ -115,23 +291,28 @@ class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
         unselectedLabelStyle:const TextStyle(fontSize: 11),
         elevation: 12,
         backgroundColor: Colors.white,
-        items: const [
-          BottomNavigationBarItem(
+        items: [
+          const BottomNavigationBarItem(
             icon:       Icon(Icons.home_outlined),
             activeIcon: Icon(Icons.home_rounded),
             label:      'Inicio',
           ),
-          BottomNavigationBarItem(
+          const BottomNavigationBarItem(
             icon:       Icon(Icons.medical_services_outlined),
             activeIcon: Icon(Icons.medical_services_rounded),
             label:      'Equipos',
           ),
           BottomNavigationBarItem(
-            icon:       Icon(Icons.notifications_outlined),
-            activeIcon: Icon(Icons.notifications_rounded),
+            icon: Badge(
+              isLabelVisible: _noLeidas > 0,
+              label: Text(_noLeidas > 9 ? '9+' : '$_noLeidas'),
+              backgroundColor: AppColors.error,
+              child: const Icon(Icons.notifications_outlined),
+            ),
+            activeIcon: const Icon(Icons.notifications_rounded),
             label:      'Notificaciones',
           ),
-          BottomNavigationBarItem(
+          const BottomNavigationBarItem(
             icon:       Icon(Icons.person_outline_rounded),
             activeIcon: Icon(Icons.person_rounded),
             label:      'Perfil',
@@ -143,10 +324,9 @@ class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
           ? FloatingActionButton.extended(
               onPressed: () =>
                   Navigator.pushNamed(context, AppRoutes.bioChatbot),
-              backgroundColor: AppColors.accent,
+              backgroundColor: AppColors.primary,
               elevation: 4,
-              icon: const Icon(Icons.smart_toy_outlined,
-                  color: Colors.white, size: 20),
+              icon: const ChatbotAvatar(size: 26),
               label: const Text('ChatBot',
                   style: TextStyle(
                       color: Colors.white, fontWeight: FontWeight.bold)),
@@ -173,41 +353,52 @@ class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             accountEmail: Text(cargo),
             currentAccountPicture: CircleAvatar(
-              backgroundColor: Colors.white.withOpacity(0.2),
-              child: _usuario?.photoUrl.isNotEmpty == true
-                  ? ClipOval(
-                      child: Image.network(_usuario!.photoUrl, fit: BoxFit.cover))
-                  : Text(inicial,
-                      style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white)),
+              backgroundColor: Colors.white.withValues(alpha: 0.2),
+              child: _FotoOInicial(
+                photoUrl: _usuario?.photoUrl ?? '',
+                inicial: inicial,
+                fontSize: 28,
+              ),
             ),
           ),
-          _DItem(Icons.inbox_outlined,        'Solicitudes',       AppRoutes.bioSolicitudes,    context),
-          _DItem(Icons.assignment_outlined,   'Mis Asignaciones',  AppRoutes.bioAsignaciones,   context),
-          _DItem(Icons.history_outlined,      'Historial Equipos', AppRoutes.bioHistorial,      context),
-          _DItem(Icons.build_outlined,        'Mantenimiento',     AppRoutes.bioMantenimiento,  context),
-          _DItem(Icons.inventory_2_outlined,  'Inventario',        AppRoutes.bioInventario,     context),
-          _DItem(Icons.bar_chart_rounded,     'Reportes',          AppRoutes.bioReportes,       context),
-          _DItem(Icons.notifications_outlined,'Notificaciones',    AppRoutes.bioNotificaciones, context),
-          _DItem(Icons.smart_toy_outlined,    'ChatBot Equipos',   AppRoutes.bioChatbot,        context),
-          _DItem(Icons.chat_bubble_outline,   'Chat Enfermería',   AppRoutes.bioChat,           context),
-          _DItem(Icons.person_outline,        'Mi Perfil',         AppRoutes.bioPerfil,         context),
-          const Divider(),
-          const Spacer(),
+          // Opciones desplazables: con muchas opciones o letra grande
+          // no empujan "Cerrar sesión" fuera de la pantalla.
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                _DItem(Icons.inbox_outlined,        'Solicitudes',       AppRoutes.bioSolicitudes,    context),
+                _DItem(Icons.assignment_outlined,   'Mis Asignaciones',  AppRoutes.bioAsignaciones,   context),
+                ListTile(
+                  leading: const Icon(Icons.history_outlined, color: AppColors.primary, size: 22),
+                  title: const Text('Historial Equipos',
+                      style: TextStyle(fontSize: 14, color: AppColors.textPrimary)),
+                  onTap: () {
+                    Navigator.pop(context);
+                    HistorialEquipoScreen.seleccionarYAbrir(context);
+                  },
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                ),
+                _DItem(Icons.inventory_2_outlined,  'Inventario',        AppRoutes.bioInventario,     context),
+                _DItem(Icons.home_repair_service_outlined, 'Instalaciones', AppRoutes.bioInstalaciones, context),
+                _DItem(Icons.bar_chart_rounded,     'Reportes',          AppRoutes.bioReportes,       context),
+                _DItem(Icons.notifications_outlined,'Notificaciones',    AppRoutes.bioNotificaciones, context),
+                _DItem(Icons.smart_toy_outlined,    'ChatBot Equipos',   AppRoutes.bioChatbot,        context),
+                _DItem(Icons.chat_bubble_outline,   'Chat Enfermería',   AppRoutes.bioChat,           context),
+                _DItem(Icons.person_outline,        'Mi Perfil',         AppRoutes.bioPerfil,         context),
+                const Divider(),
+              ],
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
             child: SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () async {
+                onPressed: () {
                   Navigator.pop(context);
-                  await FirebaseAuth.instance.signOut();
-                  if (context.mounted) {
-                    Navigator.pushNamedAndRemoveUntil(
-                        context, AppRoutes.login, (_) => false);
-                  }
+                  _cerrarSesion(this.context);
                 },
                 icon: const Icon(Icons.logout, color: AppColors.error, size: 18),
                 label: const Text('Cerrar sesión',
@@ -237,15 +428,17 @@ class _DashboardBiomedicoScreenState extends State<DashboardBiomedicoScreen> {
 class _InicioTab extends StatelessWidget {
   final UserModel? usuario;
   final String nombre, cargo, hospital, inicial;
-  final int pendientes, resueltas, totalEquipos;
+  final int nuevas, activas, resueltas, totalEquipos;
+  final String? error;
   final GlobalKey<ScaffoldState> scaffoldKey;
   final Future<void> Function() onRefresh;
 
   const _InicioTab({
     required this.usuario,    required this.nombre,
     required this.cargo,      required this.hospital,
-    required this.inicial,    required this.pendientes,
-    required this.resueltas,  required this.totalEquipos,
+    required this.inicial,    required this.nuevas,
+    required this.activas,    required this.resueltas,
+    required this.totalEquipos, required this.error,
     required this.scaffoldKey,required this.onRefresh,
   });
 
@@ -253,9 +446,17 @@ class _InicioTab extends StatelessWidget {
   Widget build(BuildContext context) => RefreshIndicator(
         onRefresh: onRefresh,
         child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             // ── Header ─────────────────────────────────────────────
             SliverToBoxAdapter(child: _buildHeader(context)),
+
+            // ── Error de carga ──────────────────────────────────────
+            if (error != null)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                sliver: SliverToBoxAdapter(child: _buildError()),
+              ),
 
             // ── Acciones rápidas ────────────────────────────────────
             SliverPadding(
@@ -274,6 +475,8 @@ class _InicioTab extends StatelessWidget {
                     // ── 4 tarjetas principales ─────────────────────
                     GridView.count(
                       shrinkWrap: true,
+                      // Sin esto hereda el margen de la barra de estado.
+                      padding: EdgeInsets.zero,
                       physics: const NeverScrollableScrollPhysics(),
                       crossAxisCount: 2,
                       crossAxisSpacing: 14,
@@ -284,7 +487,7 @@ class _InicioTab extends StatelessWidget {
                           icon:  Icons.assignment_outlined,
                           label: 'Mis Asignaciones',
                           color: AppColors.primary,
-                          badge: pendientes > 0 ? '$pendientes' : null,
+                          badge: activas > 0 ? '$activas' : null,
                           onTap: () => Navigator.pushNamed(
                               context, AppRoutes.bioAsignaciones),
                         ),
@@ -293,20 +496,25 @@ class _InicioTab extends StatelessWidget {
                           label: 'Incidencias Atendidas',
                           color: AppColors.resolved,
                           badge: resueltas > 0 ? '$resueltas' : null,
-                          onTap: () => Navigator.pushNamed(
-                              context, AppRoutes.bioSolicitudes),
+                          // Abre Mis Asignaciones en la pestaña Completadas.
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const MisAsignacionesScreen(
+                                    tabInicial: 2)),
+                          ),
                         ),
                         _AccionCard(
                           icon:  Icons.history_outlined,
                           label: 'Historial de Equipos',
                           color: AppColors.accent,
-                          onTap: () => Navigator.pushNamed(
-                              context, AppRoutes.bioHistorial),
+                          onTap: () =>
+                              HistorialEquipoScreen.seleccionarYAbrir(context),
                         ),
                         _AccionCard(
                           icon:  Icons.bar_chart_rounded,
                           label: 'Reportes',
-                          color: const Color(0xFF06B6D4),
+                          color: AppColors.info,
                           onTap: () => Navigator.pushNamed(
                               context, AppRoutes.bioReportes),
                         ),
@@ -323,13 +531,14 @@ class _InicioTab extends StatelessWidget {
                             color: AppColors.textPrimary)),
                     const SizedBox(height: 12),
 
-                    _SecundarioTile(Icons.build_outlined,        'Registro de Mantenimiento', const Color(0xFFF59E0B), () => Navigator.pushNamed(context, AppRoutes.bioMantenimiento)),
+                    _SecundarioTile(Icons.home_repair_service_outlined, 'Instalaciones',      AppColors.inProcess,    () => Navigator.pushNamed(context, AppRoutes.bioInstalaciones)),
                     const SizedBox(height: 8),
-                    _SecundarioTile(Icons.inventory_2_outlined,  'Inventario de Repuestos',   const Color(0xFFEF4444), () => Navigator.pushNamed(context, AppRoutes.bioInventario)),
+                    _SecundarioTile(Icons.inventory_2_outlined,  'Inventario de Repuestos',   AppColors.error,        () => Navigator.pushNamed(context, AppRoutes.bioInventario)),
                     const SizedBox(height: 8),
                     _SecundarioTile(Icons.chat_bubble_outline,   'Chat con Enfermería',        AppColors.accent,       () => Navigator.pushNamed(context, AppRoutes.bioChat)),
                     const SizedBox(height: 8),
-                    _SecundarioTile(Icons.inbox_outlined,        'Solicitudes recibidas',      const Color(0xFF3B82F6), () => Navigator.pushNamed(context, AppRoutes.bioSolicitudes)),
+                    _SecundarioTile(Icons.inbox_outlined,        'Solicitudes recibidas',      AppColors.assigned,     () => Navigator.pushNamed(context, AppRoutes.bioSolicitudes),
+                        badge: nuevas > 0 ? '$nuevas nueva${nuevas > 1 ? 's' : ''}' : null),
                   ],
                 ),
               ),
@@ -361,22 +570,16 @@ class _InicioTab extends StatelessWidget {
                   child: Container(
                     width: 56, height: 56,
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
+                      color: Colors.white.withValues(alpha: 0.2),
                       shape: BoxShape.circle,
                       border: Border.all(
-                          color: Colors.white.withOpacity(0.4), width: 2),
+                          color: Colors.white.withValues(alpha: 0.4), width: 2),
                     ),
-                    child: usuario?.photoUrl.isNotEmpty == true
-                        ? ClipOval(
-                            child: Image.network(usuario!.photoUrl,
-                                fit: BoxFit.cover))
-                        : Center(
-                            child: Text(inicial,
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold)),
-                          ),
+                    child: _FotoOInicial(
+                      photoUrl: usuario?.photoUrl ?? '',
+                      inicial: inicial,
+                      fontSize: 24,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -390,7 +593,7 @@ class _InicioTab extends StatelessWidget {
                               fontSize: 19,
                               fontWeight: FontWeight.bold)),
                       const SizedBox(height: 2),
-                      Text('$cargo · $hospital',
+                      Text(hospital.isEmpty ? cargo : '$cargo · $hospital',
                           style: const TextStyle(
                               color: Colors.white60, fontSize: 12),
                           maxLines: 1,
@@ -398,20 +601,25 @@ class _InicioTab extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (pendientes > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: AppColors.error.withOpacity(0.9),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '$pendientes pendiente${pendientes > 1 ? 's' : ''}',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold),
+                // Solicitudes nuevas que nadie ha tomado todavía.
+                if (nuevas > 0)
+                  GestureDetector(
+                    onTap: () => Navigator.pushNamed(
+                        context, AppRoutes.bioSolicitudes),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: AppColors.error.withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '$nuevas nueva${nuevas > 1 ? 's' : ''}',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
               ],
@@ -419,12 +627,39 @@ class _InicioTab extends StatelessWidget {
             const SizedBox(height: 20),
             Row(
               children: [
-                _QuickStat('Asignadas',  '$pendientes',   Icons.assignment_outlined),
+                _QuickStat('Activas',    '$activas',      Icons.assignment_outlined),
                 const SizedBox(width: 10),
                 _QuickStat('Resueltas',  '$resueltas',    Icons.check_circle_outline),
                 const SizedBox(width: 10),
                 _QuickStat('Equipos',    '$totalEquipos', Icons.medical_services_outlined),
               ],
+            ),
+          ],
+        ),
+      );
+
+  Widget _buildError() => Container(
+        padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: AppColors.error.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.error.withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_off_rounded,
+                color: AppColors.error, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(error!,
+                  style: const TextStyle(
+                      color: AppColors.textPrimary, fontSize: 13)),
+            ),
+            TextButton(
+              onPressed: onRefresh,
+              child: const Text('Reintentar',
+                  style: TextStyle(
+                      color: AppColors.error, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -487,7 +722,7 @@ class _EquiposTabState extends State<_EquiposTab> {
                     hintStyle: const TextStyle(color: Colors.white54),
                     prefixIcon: const Icon(Icons.search, color: Colors.white70),
                     filled: true,
-                    fillColor: Colors.white.withOpacity(0.15),
+                    fillColor: Colors.white.withValues(alpha: 0.15),
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
                         borderSide: BorderSide.none),
@@ -553,18 +788,30 @@ class _EquiposTabState extends State<_EquiposTab> {
                         borderRadius: BorderRadius.circular(14),
                         boxShadow: [
                           BoxShadow(
-                              color: Colors.black.withOpacity(0.05),
+                              color: Colors.black.withValues(alpha: 0.05),
                               blurRadius: 6,
                               offset: const Offset(0, 2))
                         ],
                       ),
                       child: ListTile(
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => HistorialEquipoScreen(
+                              equipoId:     docs[i].id,
+                              equipoNombre: nombre,
+                              equipoData:   d,
+                            ),
+                          ),
+                        ),
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 6),
                         leading: Container(
                           width: 44, height: 44,
                           decoration: BoxDecoration(
-                            color: AppColors.primary.withOpacity(0.1),
+                            color: AppColors.primary.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: const Icon(
@@ -586,7 +833,7 @@ class _EquiposTabState extends State<_EquiposTab> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
-                            color: color.withOpacity(0.12),
+                            color: color.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(20),
                           ),
                           child: Text(estado,
@@ -630,7 +877,7 @@ class _AccionCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                  color: color.withOpacity(0.15),
+                  color: color.withValues(alpha: 0.15),
                   blurRadius: 12,
                   offset: const Offset(0, 4))
             ],
@@ -646,7 +893,7 @@ class _AccionCard extends StatelessWidget {
                     Container(
                       width: 46, height: 46,
                       decoration: BoxDecoration(
-                        color: color.withOpacity(0.12),
+                        color: color.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(icon, color: color, size: 24),
@@ -688,7 +935,9 @@ class _SecundarioTile extends StatelessWidget {
   final String label;
   final Color color;
   final VoidCallback onTap;
-  const _SecundarioTile(this.icon, this.label, this.color, this.onTap);
+  final String? badge;
+  const _SecundarioTile(this.icon, this.label, this.color, this.onTap,
+      {this.badge});
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -700,7 +949,7 @@ class _SecundarioTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(14),
             boxShadow: [
               BoxShadow(
-                  color: Colors.black.withOpacity(0.04),
+                  color: Colors.black.withValues(alpha: 0.04),
                   blurRadius: 6,
                   offset: const Offset(0, 2))
             ],
@@ -710,7 +959,7 @@ class _SecundarioTile extends StatelessWidget {
               Container(
                 width: 38, height: 38,
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.12),
+                  color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(icon, color: color, size: 20),
@@ -723,6 +972,21 @@ class _SecundarioTile extends StatelessWidget {
                         fontSize: 14,
                         color: AppColors.textPrimary)),
               ),
+              if (badge != null)
+                Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.error,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(badge!,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold)),
+                ),
               const Icon(Icons.arrow_forward_ios_rounded,
                   size: 14, color: AppColors.textSecondary),
             ],
@@ -741,7 +1005,7 @@ class _QuickStat extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.15),
+            color: Colors.white.withValues(alpha: 0.15),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
@@ -761,6 +1025,33 @@ class _QuickStat extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Foto de perfil; si no hay URL o la imagen falla, muestra la inicial.
+class _FotoOInicial extends StatelessWidget {
+  final String photoUrl, inicial;
+  final double fontSize;
+  const _FotoOInicial(
+      {required this.photoUrl, required this.inicial, required this.fontSize});
+
+  @override
+  Widget build(BuildContext context) {
+    final letra = Center(
+      child: Text(inicial,
+          style: TextStyle(
+              color: Colors.white,
+              fontSize: fontSize,
+              fontWeight: FontWeight.bold)),
+    );
+    if (photoUrl.isEmpty) return letra;
+    return ClipOval(
+      child: Image.network(photoUrl,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          errorBuilder: (_, _, _) => letra),
+    );
+  }
 }
 
 class _DItem extends StatelessWidget {

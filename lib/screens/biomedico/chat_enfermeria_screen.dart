@@ -1,10 +1,13 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import '../../config/app_colors.dart';
+import '../../config/firebase_errors.dart';
+import '../../services/foto_service.dart';
+import '../../widgets/camara_screen.dart';
+import '../../services/notificacion_service.dart';
+import '../../widgets/foto_remota.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  CHAT CON ENFERMERÍA — TIEMPO REAL CON FIRESTORE
@@ -26,11 +29,44 @@ class ChatEnfermeriaScreen extends StatefulWidget {
 class _ChatEnfermeriaScreenState extends State<ChatEnfermeriaScreen> {
   final _msgCtrl     = TextEditingController();
   final _scrollCtrl  = ScrollController();
-  final _picker      = ImagePicker();
   bool _enviando     = false;
+  String? _enfermera; // Nombre de quien registró la solicitud
+  String? _tecnico;   // Nombre del biomédico asignado
+  String? _miNombre;
+  bool _soyEnfermera = false; // El chat lo usan ambos lados
 
   String get _chatPath => 'chats/${widget.incidenciaId}/mensajes';
   String get _uid      => FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _cargarParticipantes();
+  }
+
+  Future<void> _cargarParticipantes() async {
+    final db = FirebaseFirestore.instance;
+    try {
+      final inc = await db.collection('incidencias').doc(widget.incidenciaId).get();
+      final enfermeraId = inc.data()?['enfermeraId'] as String?;
+      final tecnicoId   = inc.data()?['tecnicoId'] as String?;
+      Future<String?> nombre(String? id) async => id == null
+          ? null
+          : (await db.collection('usuarios').doc(id).get()).data()?['nombre']
+              as String?;
+      final nombres = await Future.wait(
+          [nombre(enfermeraId), nombre(tecnicoId), nombre(_uid)]);
+      if (!mounted) return;
+      setState(() {
+        _enfermera    = nombres[0];
+        _tecnico      = nombres[1];
+        _miNombre     = nombres[2];
+        _soyEnfermera = enfermeraId == _uid;
+      });
+    } catch (_) {
+      // Si falla, el encabezado muestra el texto genérico.
+    }
+  }
 
   @override
   void dispose() {
@@ -54,26 +90,20 @@ class _ChatEnfermeriaScreenState extends State<ChatEnfermeriaScreen> {
 
   // ── Enviar imagen ───────────────────────────────────────────────
   Future<void> _enviarImagen(ImageSource source) async {
-    final xfile = await _picker.pickImage(
-        source: source, imageQuality: 75, maxWidth: 1024);
-    if (xfile == null) return;
+    final xfile = await CamaraScreen.obtenerFoto(context, source);
+    if (xfile == null || !mounted) return;
 
     setState(() => _enviando = true);
 
     try {
-      final file = File(xfile.path);
-      final msgId = FirebaseFirestore.instance.collection(_chatPath).doc().id;
-      final ref = FirebaseStorage.instance
-          .ref('chats/${widget.incidenciaId}/$msgId.jpg');
-      final task = await ref.putFile(
-          file, SettableMetadata(contentType: 'image/jpeg'));
-      final url = await task.ref.getDownloadURL();
+      final url = await FotoService.subir(xfile,
+          contexto: 'chats', refId: widget.incidenciaId);
       await _guardarMensaje(fotoUrl: url);
       _scrollAlFinal();
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Error al enviar imagen'),
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(mensajeErrorFirebase(e)),
           backgroundColor: AppColors.error,
           behavior: SnackBarBehavior.floating,
         ));
@@ -91,23 +121,42 @@ class _ChatEnfermeriaScreenState extends State<ChatEnfermeriaScreen> {
       'fotoUrl':       fotoUrl ?? '',
       'tipo':          fotoUrl != null ? 'imagen' : 'texto',
       'remitenteId':   _uid,
-      'remitenteName': user?.displayName ?? 'Biomédico',
+      'remitenteName': _miNombre ?? user?.displayName ??
+          (_soyEnfermera ? 'Enfermería' : 'Biomédico'),
       'timestamp':     Timestamp.fromDate(ahora),
       'leido':         false,
     });
+
+    // Aviso a la otra persona del chat.
+    final aviso = fotoUrl != null ? '📷 Foto' : texto ?? '';
+    final titulo = 'Mensaje de ${_miNombre ?? (_soyEnfermera ? 'Enfermería' : 'Biomédico')}'
+        ' · ${widget.titulo}';
+    if (_soyEnfermera) {
+      NotificacionService.aTecnico(widget.incidenciaId,
+          titulo: titulo, cuerpo: aviso, tipo: 'mensaje');
+    } else {
+      NotificacionService.aEnfermera(widget.incidenciaId,
+          titulo: titulo, cuerpo: aviso, tipo: 'mensaje');
+    }
 
     // Marcar mensajes del otro como leídos
     await _marcarLeidos();
   }
 
   Future<void> _marcarLeidos() async {
-    final snap = await FirebaseFirestore.instance
-        .collection(_chatPath)
-        .where('remitenteId', isNotEqualTo: _uid)
-        .where('leido', isEqualTo: false)
-        .get();
-    for (final doc in snap.docs) {
-      await doc.reference.update({'leido': true});
+    try {
+      // Combinar `!=` con otro filtro exige un índice compuesto; se filtra
+      // el remitente en el cliente.
+      final snap = await FirebaseFirestore.instance
+          .collection(_chatPath)
+          .where('leido', isEqualTo: false)
+          .get();
+      for (final doc in snap.docs) {
+        if (doc.data()['remitenteId'] == _uid) continue;
+        await doc.reference.update({'leido': true});
+      }
+    } catch (_) {
+      // Marcar como leído no debe impedir que el mensaje se envíe.
     }
   }
 
@@ -180,8 +229,17 @@ class _ChatEnfermeriaScreenState extends State<ChatEnfermeriaScreen> {
             Text(widget.titulo,
                 style: const TextStyle(
                     fontWeight: FontWeight.bold, fontSize: 15)),
-            const Text('Chat con Enfermería',
-                style: TextStyle(color: Colors.white60, fontSize: 12)),
+            Text(
+                _soyEnfermera
+                    ? (_tecnico != null && _tecnico!.isNotEmpty
+                        ? 'Técnico: $_tecnico'
+                        : 'Chat con Biomédica')
+                    : (_enfermera != null && _enfermera!.isNotEmpty
+                        ? 'Solicitado por: $_enfermera'
+                        : 'Chat con Enfermería'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white60, fontSize: 12)),
           ],
         ),
         elevation: 0,
@@ -352,7 +410,7 @@ class _BurbujaMensaje extends StatelessWidget {
           if (!esMio) ...[
             CircleAvatar(
               radius: 14,
-              backgroundColor: AppColors.accent.withOpacity(0.2),
+              backgroundColor: AppColors.accent.withValues(alpha: 0.2),
               child: Text(
                 nombre.isNotEmpty ? nombre[0].toUpperCase() : 'E',
                 style: const TextStyle(
@@ -398,7 +456,7 @@ class _BurbujaMensaje extends StatelessWidget {
                       ),
                       boxShadow: [
                         BoxShadow(
-                            color: Colors.black.withOpacity(0.06),
+                            color: Colors.black.withValues(alpha: 0.06),
                             blurRadius: 4,
                             offset: const Offset(0, 2))
                       ],
@@ -406,17 +464,7 @@ class _BurbujaMensaje extends StatelessWidget {
                     child: tipo == 'imagen' && fotoUrl.isNotEmpty
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(14),
-                            child: Image.network(fotoUrl,
-                                width: 200,
-                                fit: BoxFit.cover,
-                                loadingBuilder: (_, child, progress) {
-                                  if (progress == null) return child;
-                                  return const SizedBox(
-                                    width: 200, height: 150,
-                                    child: Center(
-                                        child: CircularProgressIndicator()),
-                                  );
-                                }),
+                            child: FotoRemota(fotoUrl, width: 200),
                           )
                         : Text(
                             texto,

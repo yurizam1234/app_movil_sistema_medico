@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
+import '../../config/roles.dart';
 import '../../config/routes.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -50,13 +51,17 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       setState(() => _isLoading = false);
 
-      final rol = doc.exists
-          ? (doc.data()?['rol'] ?? doc.data()?['cargo'] ?? 'enfermera')
-              .toString()
-              .toLowerCase()
-          : 'enfermera';
+      if (!Roles.perfilActivo(doc.data())) {
+        await FirebaseAuth.instance.signOut();
+        _snack(doc.exists
+            ? 'Tu cuenta está desactivada. Contacta al administrador.'
+            : 'Tu cuenta no tiene un perfil asignado. Contacta al administrador.');
+        return;
+      }
 
-      Navigator.pushReplacementNamed(context, _routeForRol(rol));
+      final rol = Roles.dePerfil(doc.data());
+
+      Navigator.pushReplacementNamed(context, Roles.dashboardRoute(rol));
     } on FirebaseAuthException catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -68,19 +73,6 @@ class _LoginScreenState extends State<LoginScreen> {
         _snack('Error inesperado. Intenta nuevamente.');
       }
     }
-  }
-
-  String _routeForRol(String rol) {
-    if (rol.contains('biomedico') || rol.contains('biomédico')) {
-      return AppRoutes.dashboardBiomedico;
-    }
-    if (rol.contains('admin') || rol.contains('administrador')) {
-      return AppRoutes.dashboardAdmin;
-    }
-    if (rol.contains('gerente')) {
-      return AppRoutes.dashboardGerente;
-    }
-    return AppRoutes.dashboardEnfermera;
   }
 
   // ── Recuperar contraseña ────────────────────────────────────────────
@@ -218,25 +210,23 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    // Logo circular
-                    Container(
-                      width: 88,
-                      height: 88,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.15),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                            color: Colors.white.withOpacity(0.35), width: 2),
-                      ),
-                      child: ClipOval(
-                        child: Image.asset(
-                          'assets/images/logo_medcontrol.jpg',
-                          fit: BoxFit.cover,
+                    // Logo de inicio de sesión (el ícono de la app es otro).
+                    // Flexible: en pantallas bajas se achica en vez de
+                    // desbordar la cabecera.
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 140),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: Image.asset(
+                            'assets/images/logo_login.jpg',
+                            fit: BoxFit.contain,
+                          ),
                         ),
                       ),
                     ),
 
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
 
                     const Text(
                       'MedControl',

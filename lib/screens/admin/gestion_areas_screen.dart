@@ -15,7 +15,6 @@ class GestionAreasScreen extends StatefulWidget {
 class _GestionAreasScreenState extends State<GestionAreasScreen> {
   final _searchCtrl = TextEditingController();
   String _query     = '';
-  String? _hospital; // hospital seleccionado para filtrar
 
   static const _areasDefault = [
     'Emergencias', 'UCI', 'Quirófano', 'Laboratorio',

@@ -9,7 +9,9 @@ import 'detalle_orden_screen.dart';
 //  MIS ASIGNACIONES — Diseño MD3 con tabs, indicadores y chatbot
 // ═══════════════════════════════════════════════════════════════════════
 class MisAsignacionesScreen extends StatefulWidget {
-  const MisAsignacionesScreen({super.key});
+  /// 0 = Activas, 1 = En espera, 2 = Completadas.
+  final int tabInicial;
+  const MisAsignacionesScreen({super.key, this.tabInicial = 0});
   @override
   State<MisAsignacionesScreen> createState() => _MisAsignacionesScreenState();
 }
@@ -45,7 +47,8 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 3, vsync: this);
+    _tabCtrl = TabController(
+        length: 3, vsync: this, initialIndex: widget.tabInicial);
     _cargarContadores();
   }
 
@@ -91,8 +94,6 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
           activas++;
           if (estado == 'En diagnóstico')    diagnostico++;
           if (estado == 'Esperando repuesto') repuesto++;
-        } else if (estado == 'Pendiente') {
-          espera++;
         } else if (['Resuelta', 'Cerrada'].contains(estado)) {
           completadas++;
         } else if (estado == 'Rechazada') {
@@ -100,6 +101,11 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
           completadas++;
         }
       }
+
+      // "En espera": solicitudes pendientes que nadie ha tomado aún.
+      espera = globalSnap.docs
+          .where((d) => d.data()['tecnicoId'] == null)
+          .length;
 
       if (!mounted) return;
       setState(() {
@@ -113,12 +119,7 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
         _notifCount     = notifCount;
       });
     } catch (_) {
-      // Demo fallback para contadores
-      if (mounted) setState(() {
-        _cntActivas = 3; _cntEspera = 1; _cntCompletadas = 8;
-        _cntSinAsignar = 2; _cntDiagnostico = 1;
-        _cntRepuesto = 1; _cntRechazadas = 0; _notifCount = 2;
-      });
+      // Sin datos inventados: los contadores quedan como estaban.
     }
   }
 
@@ -379,7 +380,10 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
           ? const Stream.empty()
           : FirebaseFirestore.instance
               .collection('incidencias')
-              .where('tecnicoId', isEqualTo: _uid)
+              // "En espera" son las pendientes sin técnico; el resto, las mías.
+              .where('tecnicoId',
+                  isNull: tabIdx == 1 ? true : null,
+                  isEqualTo: tabIdx == 1 ? null : _uid)
               .where('estado', whereIn: estados)
               .limit(50)
               .snapshots(),
@@ -413,13 +417,7 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
                     d.id.toLowerCase().contains(_query);
               }).toList();
 
-        // Demo fallback si no hay datos
-        final demos  = (tabIdx == 0 && filtered.isEmpty && _query.isEmpty)
-            ? _demoItems
-            : <_DemoItem>[];
-        final usaDemo = demos.isNotEmpty;
-        final total   = usaDemo ? demos.length : filtered.length;
-
+        final total = filtered.length;
         if (total == 0) return _EmptyState(tabIdx: tabIdx);
 
         return RefreshIndicator(
@@ -432,47 +430,17 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
               if (i == 0) {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(
-                    children: [
-                      Text(
-                        '${usaDemo ? "Vista previa — " : ""}$total ${total == 1 ? "asignación" : "asignaciones"}',
-                        style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500),
-                      ),
-                      if (usaDemo) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.pending.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text('Datos de ejemplo',
-                              style: TextStyle(
-                                  color: AppColors.pending,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ],
+                  child: Text(
+                    '$total ${total == 1 ? "asignación" : "asignaciones"}',
+                    style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500),
                   ),
                 );
               }
 
-              final idx = i - 1;
-              if (usaDemo) {
-                final demo = demos[idx];
-                return _AsignacionCard(
-                  id:    'DEMO-$idx',
-                  data:  demo.data,
-                  onTap: null,
-                );
-              }
-
-              final doc  = filtered[idx];
+              final doc  = filtered[i - 1];
               return _AsignacionCard(
                 id:    doc.id,
                 data:  doc.data(),
@@ -575,42 +543,6 @@ class _MisAsignacionesScreenState extends State<MisAsignacionesScreen>
     );
   }
 
-  // ── Demo items ─────────────────────────────────────────────────────
-  static final _demoItems = [
-    _DemoItem({
-      'equipoNombre': 'Ventilador Mecánico VM-300',
-      'equipoArea':   'UCI',
-      'equipo':       {'hospital': 'Hospital Q&Q', 'id': 'VM-300'},
-      'estado':       'En Proceso',
-      'solicitadoPor': 'Enf. María García',
-      'fechaCreacion': Timestamp.fromDate(
-          DateTime.now().subtract(const Duration(hours: 3))),
-    }),
-    _DemoItem({
-      'equipoNombre':  'Monitor Multiparámetros XR-200',
-      'equipoArea':    'Urgencias',
-      'equipo':        {'hospital': 'Clínica del Norte', 'id': 'XR-200'},
-      'estado':        'Asignada',
-      'solicitadoPor': 'Enf. Ana Torres',
-      'fechaCreacion': Timestamp.fromDate(
-          DateTime.now().subtract(const Duration(hours: 8))),
-    }),
-    _DemoItem({
-      'equipoNombre':  'Bomba de Infusión BIF-012',
-      'equipoArea':    'Neonatología',
-      'equipo':        {'hospital': 'Hospital Q&Q', 'id': 'BIF-012'},
-      'estado':        'Esperando repuesto',
-      'solicitadoPor': 'Enf. Laura Ruiz',
-      'fechaCreacion': Timestamp.fromDate(
-          DateTime.now().subtract(const Duration(days: 1))),
-    }),
-  ];
-}
-
-// ── Datos de demo ────────────────────────────────────────────────────
-class _DemoItem {
-  final Map<String, dynamic> data;
-  const _DemoItem(this.data);
 }
 
 // ═══════════════════════════════════════════════════════════════════════

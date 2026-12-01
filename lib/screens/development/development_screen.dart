@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../config/routes.dart';
 
+// Menú para navegar directo a cada módulo durante el desarrollo.
+// Solo se registra en builds debug/profile (ver AppRoutes.routes). Las
+// pantallas siguen necesitando una sesión con el rol correspondiente para
+// que Firestore devuelva datos.
 class DevelopmentScreen extends StatelessWidget {
   const DevelopmentScreen({super.key});
 
@@ -13,7 +17,7 @@ class DevelopmentScreen extends StatelessWidget {
         centerTitle: true,
         backgroundColor: Colors.teal,
       ),
-      body: Padding(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -40,10 +44,34 @@ class DevelopmentScreen extends StatelessWidget {
 
                 _card(
                   context,
+                  icon: Icons.admin_panel_settings,
+                  title: "Administrador",
+                  color: Colors.deepPurple,
+                  route: AppRoutes.dashboardAdmin,
+                ),
+
+                _card(
+                  context,
+                  icon: Icons.medical_services,
+                  title: "Biomédico",
+                  color: Colors.blue,
+                  route: AppRoutes.dashboardBiomedico,
+                ),
+
+                _card(
+                  context,
                   icon: Icons.local_hospital,
                   title: "Enfermera",
                   color: Colors.green,
                   route: AppRoutes.dashboardEnfermera,
+                ),
+
+                _card(
+                  context,
+                  icon: Icons.analytics,
+                  title: "Gerente",
+                  color: Colors.orange,
+                  route: AppRoutes.dashboardGerente,
                 ),
 
               ],
@@ -60,6 +88,20 @@ class DevelopmentScreen extends StatelessWidget {
             ),
 
             const SizedBox(height: 15),
+
+            _button(
+              context,
+              "Login",
+              Icons.login,
+              AppRoutes.login,
+            ),
+
+            _button(
+              context,
+              "Registro",
+              Icons.person_add,
+              AppRoutes.register,
+            ),
 
             _button(
               context,

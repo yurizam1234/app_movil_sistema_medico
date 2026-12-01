@@ -24,17 +24,7 @@ class _InventarioRepuestosScreenState
     'Todos', 'Disponible', 'Bajo stock', 'Agotado',
   ];
 
-  // Demo data para cuando Firestore está vacío
-  static const _demo = [
-    {'id': 'REP001', 'codigo': 'REP-001', 'nombre': 'Cable ECG 10 derivaciones', 'categoria': 'Eléctrico',    'cantidad': 15, 'cantidadMinima': 5,  'ubicacion': 'Almacén A', 'estado': 'Disponible'},
-    {'id': 'REP002', 'codigo': 'REP-002', 'nombre': 'Sensor SpO2 adulto',         'categoria': 'Sensores',    'cantidad': 8,  'cantidadMinima': 5,  'ubicacion': 'Almacén B', 'estado': 'Disponible'},
-    {'id': 'REP003', 'codigo': 'REP-003', 'nombre': 'Batería Monitor 7.4V',       'categoria': 'Eléctrico',   'cantidad': 4,  'cantidadMinima': 5,  'ubicacion': 'Almacén A', 'estado': 'Bajo stock'},
-    {'id': 'REP004', 'codigo': 'REP-004', 'nombre': 'Fuente de Alimentación 12V', 'categoria': 'Eléctrico',   'cantidad': 0,  'cantidadMinima': 2,  'ubicacion': 'Almacén C', 'estado': 'Agotado'},
-    {'id': 'REP005', 'codigo': 'REP-005', 'nombre': 'Fusible 3A 250V',            'categoria': 'Eléctrico',   'cantidad': 40, 'cantidadMinima': 10, 'ubicacion': 'Almacén G', 'estado': 'Disponible'},
-    {'id': 'REP006', 'codigo': 'REP-006', 'nombre': 'Manguito presión adulto',    'categoria': 'Accesorios',  'cantidad': 12, 'cantidadMinima': 5,  'ubicacion': 'Almacén B', 'estado': 'Disponible'},
-    {'id': 'REP007', 'codigo': 'REP-007', 'nombre': 'Pantalla LCD 7"',            'categoria': 'Electrónico', 'cantidad': 2,  'cantidadMinima': 2,  'ubicacion': 'Almacén C', 'estado': 'Bajo stock'},
-    {'id': 'REP008', 'codigo': 'REP-008', 'nombre': 'Electrodo adhesivo ECG',     'categoria': 'Accesorios',  'cantidad': 200,'cantidadMinima': 50, 'ubicacion': 'Almacén G', 'estado': 'Disponible'},
-  ];
+  static int _entero(Object? v) => (v as num?)?.toInt() ?? 0;
 
   @override
   void dispose() {
@@ -128,46 +118,26 @@ class _InventarioRepuestosScreenState
                   .orderBy('nombre')
                   .snapshots(),
               builder: (ctx, snap) {
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snap.hasError) {
+                  return _buildVacio(Icons.cloud_off_rounded,
+                      'No se pudo cargar el inventario');
+                }
                 final docs = snap.data?.docs ?? [];
-
                 if (docs.isEmpty) {
-                  // Usar demo data
-                  var items = _demo.where((r) {
-                    final matchQ = _query.isEmpty ||
-                        (r['nombre'] as String).toLowerCase().contains(_query) ||
-                        (r['codigo'] as String).toLowerCase().contains(_query);
-                    final matchF = _filtro == 'Todos' || r['estado'] == _filtro;
-                    return matchQ && matchF;
-                  }).toList();
-
-                  return _buildList(
-                    items.map((d) {
-                      final cant    = (d['cantidad'] as int);
-                      final minCant = (d['cantidadMinima'] as int);
-                      return RepuestoCardData(
-                        id:        d['id'] as String,
-                        codigo:    d['codigo'] as String,
-                        nombre:    d['nombre'] as String,
-                        categoria: d['categoria'] as String,
-                        cantidad:  cant,
-                        minima:    minCant,
-                        ubicacion: d['ubicacion'] as String,
-                        estado:    d['estado'] as String,
-                        data:      Map<String, dynamic>.from(d),
-                      );
-                    }).toList(),
-                    context,
-                  );
+                  return _buildVacio(Icons.inventory_2_outlined,
+                      'No hay repuestos registrados');
                 }
 
-                // Datos reales de Firestore
                 final items = docs.where((d) {
                   final data = d.data();
                   final matchQ = _query.isEmpty ||
                       (data['nombre'] ?? '').toString().toLowerCase().contains(_query) ||
                       (data['codigo'] ?? '').toString().toLowerCase().contains(_query);
-                  final cant    = (data['cantidad'] ?? 0) as int;
-                  final minCant = (data['cantidadMinima'] ?? 0) as int;
+                  final cant    = _entero(data['cantidad']);
+                  final minCant = _entero(data['cantidadMinima']);
                   final estadoReal = cant <= 0 ? 'Agotado'
                       : cant <= minCant ? 'Bajo stock'
                       : 'Disponible';
@@ -178,8 +148,8 @@ class _InventarioRepuestosScreenState
                 return _buildList(
                   items.map((d) {
                     final data    = d.data();
-                    final cant    = (data['cantidad'] ?? 0) as int;
-                    final minCant = (data['cantidadMinima'] ?? 0) as int;
+                    final cant    = _entero(data['cantidad']);
+                    final minCant = _entero(data['cantidadMinima']);
                     final estado  = cant <= 0 ? 'Agotado'
                         : cant <= minCant ? 'Bajo stock'
                         : 'Disponible';
@@ -205,21 +175,23 @@ class _InventarioRepuestosScreenState
     );
   }
 
-  Widget _buildList(List<RepuestoCardData> items, BuildContext ctx) {
-    if (items.isEmpty) {
-      return Center(
+  Widget _buildVacio(IconData icon, String texto) => Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.inventory_2_outlined,
-                size: 64, color: Colors.grey.shade300),
+            Icon(icon, size: 64, color: Colors.grey.shade300),
             const SizedBox(height: 16),
-            const Text('No se encontraron repuestos',
-                style: TextStyle(
+            Text(texto,
+                style: const TextStyle(
                     color: AppColors.textSecondary, fontSize: 15)),
           ],
         ),
       );
+
+  Widget _buildList(List<RepuestoCardData> items, BuildContext ctx) {
+    if (items.isEmpty) {
+      return _buildVacio(
+          Icons.inventory_2_outlined, 'No se encontraron repuestos');
     }
 
     return ListView.builder(
@@ -277,7 +249,7 @@ class _RepuestoCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
+                  color: Colors.black.withValues(alpha: 0.05),
                   blurRadius: 8,
                   offset: const Offset(0, 2))
             ],
@@ -291,7 +263,7 @@ class _RepuestoCard extends StatelessWidget {
                   width: 46,
                   height: 46,
                   decoration: BoxDecoration(
-                    color: _color.withOpacity(0.1),
+                    color: _color.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(Icons.build_outlined, color: _color, size: 22),
@@ -347,7 +319,7 @@ class _RepuestoCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: _color.withOpacity(0.1),
+                        color: _color.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(item.estado,

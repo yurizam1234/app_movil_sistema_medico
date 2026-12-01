@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
+import '../../config/roles.dart';
 import '../../config/routes.dart';
+import '../../services/borrador_incidencia.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  SPLASH SCREEN — MEDCONTROL
@@ -14,33 +16,36 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _fade;
-  late final Animation<double> _scale;
+// Debe verse igual que el arranque nativo (android/app/src/main/res/
+// values-v31/styles.xml e ios/Runner/Base.lproj/LaunchScreen.storyboard):
+// mismo fondo y la moneda de 160 dp centrada, para que no haya una segunda
+// pantalla distinta mientras se revisa la sesión.
+class _SplashScreenState extends State<SplashScreen> {
+  static const _logo = AssetImage('assets/images/logo1.png');
+  bool _iniciado = false;
 
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 900));
-    _fade  = CurvedAnimation(parent: _ctrl, curve: Curves.easeIn);
-    _scale = Tween<double>(begin: 0.85, end: 1.0).animate(
-        CurvedAnimation(parent: _ctrl, curve: Curves.easeOutBack));
-    _ctrl.forward();
-    _checkAuth();
+    // El arranque nativo sigue visible hasta que el logo esté decodificado:
+    // así la transición no muestra un cuadro sin imagen.
+    WidgetsBinding.instance.deferFirstFrame();
   }
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_iniciado) return;
+    _iniciado = true;
+    precacheImage(_logo, context).whenComplete(() {
+      WidgetsBinding.instance.allowFirstFrame();
+      _checkAuth();
+    });
   }
 
   // ── Verificar sesión activa y redirigir por rol ─────────────────────
+  // Sin espera fija: se entra en cuanto se conoce la sesión.
   Future<void> _checkAuth() async {
-    await Future.delayed(const Duration(seconds: 2));
     if (!mounted) return;
 
     final user = FirebaseAuth.instance.currentUser;
@@ -58,13 +63,26 @@ class _SplashScreenState extends State<SplashScreen>
 
       if (!mounted) return;
 
-      final rol = doc.exists
-          ? (doc.data()?['rol'] ?? doc.data()?['cargo'] ?? 'enfermera')
-              .toString()
-              .toLowerCase()
-          : 'enfermera';
+      if (!Roles.perfilActivo(doc.data())) {
+        await FirebaseAuth.instance.signOut();
+        if (mounted) Navigator.pushReplacementNamed(context, AppRoutes.login);
+        return;
+      }
 
-      Navigator.pushReplacementNamed(context, _routeForRol(rol));
+      final rol = Roles.dePerfil(doc.data());
+
+      // Si Android cerró la app mientras la enfermera tomaba una foto,
+      // se vuelve al formulario de incidencia que estaba llenando.
+      final hayBorrador = rol == Roles.enfermera &&
+          await BorradorIncidencia.existe(user.uid);
+      if (!mounted) return;
+
+      final nav = Navigator.of(context);
+      nav.pushReplacementNamed(Roles.dashboardRoute(rol));
+      if (hayBorrador) {
+        nav.pushNamed(AppRoutes.enfRegistrar,
+            arguments: {'restaurarBorrador': true});
+      }
     } catch (_) {
       if (mounted) {
         Navigator.pushReplacementNamed(context, AppRoutes.login);
@@ -72,94 +90,16 @@ class _SplashScreenState extends State<SplashScreen>
     }
   }
 
-  String _routeForRol(String rol) {
-    if (rol.contains('biomedico') || rol.contains('biomédico')) {
-      return AppRoutes.dashboardBiomedico;
-    }
-    if (rol.contains('admin') || rol.contains('administrador')) {
-      return AppRoutes.dashboardAdmin;
-    }
-    if (rol.contains('gerente')) {
-      return AppRoutes.dashboardGerente;
-    }
-    return AppRoutes.dashboardEnfermera;
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.primary,
-      body: FadeTransition(
-        opacity: _fade,
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // ── Logo ──────────────────────────────────────────
-              ScaleTransition(
-                scale: _scale,
-                child: Container(
-                  width: 110,
-                  height: 110,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.15),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                        color: Colors.white.withOpacity(0.3), width: 2),
-                  ),
-                  child: ClipOval(
-                    child: Image.asset(
-                      'assets/images/logo_medcontrol.jpg',
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 24),
-
-              // ── Nombre ────────────────────────────────────────
-              const Text(
-                'MedControl',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 36,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: -0.5,
-                ),
-              ),
-
-              const SizedBox(height: 8),
-
-              const Text(
-                'Sistema Inteligente de Gestión Biomédica',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white60,
-                  fontSize: 14,
-                ),
-              ),
-
-              const SizedBox(height: 64),
-
-              // ── Indicador de carga ────────────────────────────
-              const SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: Colors.white38,
-                ),
-              ),
-
-              const SizedBox(height: 16),
-
-              const Text(
-                'Q&Q Medical Ltda.',
-                style: TextStyle(color: Colors.white38, fontSize: 12),
-              ),
-            ],
-          ),
+    return const Scaffold(
+      backgroundColor: AppColors.logoFondo,
+      body: Center(
+        child: Image(
+          image: _logo,
+          width: 160,
+          height: 160,
+          filterQuality: FilterQuality.high,
         ),
       ),
     );

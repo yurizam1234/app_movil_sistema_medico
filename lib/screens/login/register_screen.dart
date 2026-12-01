@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
-import '../../config/routes.dart';
+import '../../config/roles.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  REGISTRO DE USUARIO — MEDCONTROL
@@ -24,13 +24,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _obscurePass    = true;
   bool _obscureConfirm = true;
   bool _isLoading      = false;
-  String _rolSeleccionado = 'enfermera';
-
-  static const _roles = [
-    {'value': 'administrador', 'label': 'Administrador',  'icon': Icons.admin_panel_settings_outlined, 'desc': 'Gestiona usuarios, hospitales y configuración'},
-    {'value': 'biomedico',     'label': 'Biomédico',      'icon': Icons.medical_services_outlined,     'desc': 'Atiende y registra mantenimiento de equipos'},
-    {'value': 'enfermera',     'label': 'Enfermera',      'icon': Icons.local_hospital_outlined,       'desc': 'Reporta incidencias y consulta equipos'},
-  ];
+  // El registro público solo crea cuentas de enfermería. Los roles con más
+  // privilegios (administrador, biomédico, gerente) los asigna un
+  // administrador desde Gestión de Usuarios; firestore.rules lo exige.
+  static const _color = Colors.teal;
 
   @override
   void dispose() {
@@ -63,8 +60,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         'uid':            cred.user!.uid,
         'nombre':         _nombreCtrl.text.trim(),
         'email':          _emailCtrl.text.trim(),
-        'rol':            _rolSeleccionado,
-        'cargo':          _rolSeleccionado,
+        'rol':            Roles.porDefecto,
+        'cargo':          Roles.label(Roles.porDefecto),
         'activo':         true,
         'photoUrl':       '',
         'hospital':       '',
@@ -77,7 +74,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (!mounted) return;
       setState(() => _isLoading = false);
 
-      Navigator.pushReplacementNamed(context, _routeForRol(_rolSeleccionado));
+      Navigator.pushReplacementNamed(
+          context, Roles.dashboardRoute(Roles.porDefecto));
     } on FirebaseAuthException catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -89,12 +87,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _snack('Error inesperado. Intenta nuevamente.');
       }
     }
-  }
-
-  String _routeForRol(String rol) {
-    if (rol == 'biomedico')     return AppRoutes.dashboardBiomedico;
-    if (rol == 'administrador') return AppRoutes.dashboardAdmin;
-    return AppRoutes.dashboardEnfermera;
   }
 
   String _mensajeError(String code) {
@@ -114,12 +106,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ));
-
-  Color _rolColor(String val) {
-    if (val == 'administrador') return AppColors.primary;
-    if (val == 'biomedico')     return AppColors.accent;
-    return Colors.teal;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -166,7 +152,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 fontSize: 24,
                                 fontWeight: FontWeight.bold)),
                         const SizedBox(height: 4),
-                        const Text('Elige tu rol y completa tus datos',
+                        const Text('Completa tus datos',
                             style: TextStyle(
                                 color: Colors.white60, fontSize: 13)),
                       ],
@@ -194,77 +180,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
 
-                        // ── Selector de rol ───────────────────────────
-                        const Text('Tipo de cuenta',
-                            style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                                color: AppColors.textPrimary)),
-                        const SizedBox(height: 12),
-
-                        Row(
-                          children: _roles.map((r) {
-                            final val      = r['value']! as String;
-                            final label    = r['label']! as String;
-                            final icon     = r['icon']!  as IconData;
-                            final selected = _rolSeleccionado == val;
-                            final color    = _rolColor(val);
-                            return Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: GestureDetector(
-                                  onTap: () =>
-                                      setState(() => _rolSeleccionado = val),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 200),
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 12, horizontal: 4),
-                                    decoration: BoxDecoration(
-                                      color: selected
-                                          ? color.withOpacity(0.1)
-                                          : AppColors.background,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: selected
-                                            ? color
-                                            : AppColors.divider,
-                                        width: selected ? 2 : 1,
-                                      ),
-                                    ),
-                                    child: Column(
-                                      children: [
-                                        Icon(icon,
-                                            color: selected
-                                                ? color
-                                                : AppColors.textSecondary,
-                                            size: 26),
-                                        const SizedBox(height: 6),
-                                        Text(label,
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: selected
-                                                    ? FontWeight.bold
-                                                    : FontWeight.normal,
-                                                color: selected
-                                                    ? color
-                                                    : AppColors.textSecondary)),
-                                      ],
-                                    ),
-                                  ),
+                        // ── Aviso de rol ──────────────────────────────
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: _color.withOpacity(0.08),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: _color.withOpacity(0.3)),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.info_outline, color: _color, size: 20),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Las cuentas nuevas se crean con perfil de Enfermería. '
+                                  'Si necesitas otro rol, solicítalo a un administrador.',
+                                  style: TextStyle(
+                                      color: AppColors.textSecondary,
+                                      fontSize: 12,
+                                      height: 1.4),
                                 ),
                               ),
-                            );
-                          }).toList(),
-                        ),
-
-                        const SizedBox(height: 6),
-                        Text(
-                          _roles.firstWhere((r) =>
-                              r['value'] == _rolSeleccionado)['desc'] as String,
-                          style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 12),
+                            ],
+                          ),
                         ),
 
                         const SizedBox(height: 22),
@@ -366,7 +305,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           child: ElevatedButton(
                             onPressed: _isLoading ? null : _registrar,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: _rolColor(_rolSeleccionado),
+                              backgroundColor: _color,
                               foregroundColor: Colors.white,
                               shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(14)),
@@ -452,7 +391,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(
-              color: _rolColor(_rolSeleccionado), width: 2),
+              color: _color, width: 2),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),

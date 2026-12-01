@@ -54,6 +54,8 @@ class StatusChip extends StatelessWidget {
       case 'En mantenimiento': return AppColors.assigned;
       case 'Fuera de servicio':return AppColors.error;
       case 'Baja':             return AppColors.error;
+      case 'Aprobada':         return AppColors.resolved;  // Instalaciones
+      case 'Rechazada':        return AppColors.error;
       default:                 return Colors.grey;
     }
   }

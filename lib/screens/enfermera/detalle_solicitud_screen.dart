@@ -1,7 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../config/app_colors.dart';
 import '../../models/incidencia.dart';
+import '../../widgets/foto_remota.dart';
+import '../../widgets/mantenimiento_card.dart';
 import '../../widgets/status_chip.dart';
+import '../biomedico/chat_enfermeria_screen.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  DETALLE DE SOLICITUD — MÓDULO ENFERMERA
@@ -17,15 +24,62 @@ class DetalleSolicitudEnfermeraScreen extends StatefulWidget {
 
 class _DetalleSolicitudEnfermeraScreenState
     extends State<DetalleSolicitudEnfermeraScreen> {
-  final _comentCtrl = TextEditingController();
+  // Se actualiza en vivo cuando el biomédico cambia la solicitud.
+  late Incidencia inc = widget.incidencia;
+  StreamSubscription? _sub;
+  // uid → nombre, para el técnico y los autores del historial.
+  final _nombres = <String, String>{};
 
-  Incidencia get inc => widget.incidencia;
+  @override
+  void initState() {
+    super.initState();
+    _cargarNombres();
+    _sub = FirebaseFirestore.instance
+        .collection('incidencias')
+        .doc(inc.id)
+        .snapshots()
+        .listen((doc) {
+      if (!doc.exists || !mounted) return;
+      try {
+        setState(() => inc = Incidencia.fromFirestore(doc));
+        _cargarNombres();
+      } catch (_) {}
+    });
+  }
 
   @override
   void dispose() {
-    _comentCtrl.dispose();
+    _sub?.cancel();
     super.dispose();
   }
+
+  Future<void> _cargarNombres() async {
+    final ids = {
+      if (inc.tieneTecnico) inc.tecnicoId!,
+      ...inc.historial.map((h) => h.autor).whereType<String>(),
+    }.where((id) => id.isNotEmpty && !_nombres.containsKey(id));
+    for (final id in ids) {
+      try {
+        final doc = await FirebaseFirestore.instance
+            .collection('usuarios')
+            .doc(id)
+            .get();
+        final nombre = (doc.data()?['nombre'] ?? '').toString();
+        if (nombre.isNotEmpty && mounted) {
+          setState(() => _nombres[id] = nombre);
+        }
+      } catch (_) {}
+    }
+  }
+
+  String _nombreDe(String? uid) {
+    if (uid == null) return '';
+    if (uid == FirebaseAuth.instance.currentUser?.uid) return 'ti';
+    return _nombres[uid] ?? '';
+  }
+
+  String get _nombreTecnico =>
+      inc.tecnicoNombre ?? _nombres[inc.tecnicoId] ?? 'Técnico biomédico';
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +121,7 @@ class _DetalleSolicitudEnfermeraScreenState
                 const SizedBox(height: 16),
                 _buildTecnicoCard(),
                 const SizedBox(height: 16),
+                MantenimientosDeIncidencia(incidenciaId: inc.id),
                 _buildDescripcionCard(),
                 const SizedBox(height: 16),
                 _buildFotosCard(),
@@ -198,7 +253,7 @@ class _DetalleSolicitudEnfermeraScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          inc.tecnicoNombre!,
+                          _nombreTecnico,
                           style: const TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 15),
                         ),
@@ -302,11 +357,7 @@ class _DetalleSolicitudEnfermeraScreenState
                 itemCount: inc.fotografias.length,
                 itemBuilder: (context, i) => ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    color: AppColors.surfaceVariant,
-                    child: const Icon(Icons.image_outlined,
-                        color: AppColors.textSecondary),
-                  ),
+                  child: FotoRemota(inc.fotografias[i]),
                 ),
               ),
       );
@@ -379,9 +430,9 @@ class _DetalleSolicitudEnfermeraScreenState
                                 fontSize: 13.5,
                                 color: AppColors.textPrimary,
                                 height: 1.4)),
-                        if (item.autor != null) ...[
+                        if (_nombreDe(item.autor).isNotEmpty) ...[
                           const SizedBox(height: 2),
-                          Text('por ${item.autor}',
+                          Text('por ${_nombreDe(item.autor)}',
                               style: const TextStyle(
                                   color: AppColors.textSecondary,
                                   fontSize: 12)),
@@ -404,7 +455,7 @@ class _DetalleSolicitudEnfermeraScreenState
 
   // ── Comentarios ─────────────────────────────────────────────────────
   Widget _buildComentariosCard() => _Card(
-        title: 'Comentarios',
+        title: 'Observaciones del técnico',
         icon: Icons.chat_bubble_outline,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -412,7 +463,7 @@ class _DetalleSolicitudEnfermeraScreenState
             if (inc.comentarios.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(bottom: 14),
-                child: Text('Sin comentarios aún.',
+                child: Text('El técnico aún no agregó observaciones.',
                     style: TextStyle(
                         color: AppColors.textSecondary, fontSize: 13)),
               ),
@@ -430,51 +481,33 @@ class _DetalleSolicitudEnfermeraScreenState
                           height: 1.4)),
                 )),
             const SizedBox(height: 8),
-            // Agregar comentario
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _comentCtrl,
-                    decoration: InputDecoration(
-                      hintText: 'Escribir comentario...',
-                      hintStyle: const TextStyle(
-                          fontSize: 13, color: AppColors.textLight),
-                      filled: true,
-                      fillColor: AppColors.background,
-                      border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 10),
-                    ),
-                    maxLines: 2,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: () {
-                    if (_comentCtrl.text.trim().isNotEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Comentario agregado'),
-                          backgroundColor: AppColors.resolved,
-                          behavior: SnackBarBehavior.floating,
+            // Conversación con el técnico (mismo chat que ve el biomédico)
+            SizedBox(
+              width: double.infinity,
+              child: inc.tieneTecnico
+                  ? FilledButton.icon(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ChatEnfermeriaScreen(
+                            incidenciaId: inc.id,
+                            titulo: 'Chat — ${inc.equipoNombre}',
+                          ),
                         ),
-                      );
-                      _comentCtrl.clear();
-                    }
-                  },
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                        color: AppColors.primary, shape: BoxShape.circle),
-                    child: const Icon(Icons.send_rounded,
-                        color: Colors.white, size: 20),
-                  ),
-                ),
-              ],
+                      ),
+                      icon: const Icon(Icons.forum_outlined, size: 18),
+                      label: Text('Escribir a $_nombreTecnico'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                    )
+                  : const Text(
+                      'Podrás escribir al técnico cuando acepte tu solicitud.',
+                      style: TextStyle(
+                          color: AppColors.textSecondary, fontSize: 13)),
             ),
           ],
         ),
@@ -570,6 +603,7 @@ class _InfoRow extends StatelessWidget {
                     style: const TextStyle(
                         color: AppColors.textSecondary, fontSize: 13)),
               ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(value,
                     style: const TextStyle(

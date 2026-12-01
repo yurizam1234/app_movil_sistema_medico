@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../config/app_colors.dart';
-import '../../models/incidencia.dart';
+import '../../services/notificacion_service.dart';
 import '../../widgets/status_chip.dart';
 import 'detalle_orden_screen.dart';
 
@@ -56,6 +56,13 @@ class _SolicitudesBiomedicoScreenState
         }
       ]),
     });
+
+    NotificacionService.aEnfermera(
+      incidenciaId,
+      titulo: 'Tu solicitud fue aceptada',
+      cuerpo: '${await NotificacionService.miNombre()} atenderá tu solicitud.',
+      tipo: 'asignacion',
+    );
 
     if (ctx.mounted) {
       ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
@@ -153,7 +160,23 @@ class _SolicitudesBiomedicoScreenState
                   return const Center(child: CircularProgressIndicator());
                 }
 
-                final docs = snap.data?.docs ?? [];
+                if (snap.hasError) {
+                  return const Center(
+                    child: Text('No se pudieron cargar las solicitudes',
+                        style: TextStyle(
+                            color: AppColors.textSecondary, fontSize: 15)),
+                  );
+                }
+
+                // Ordenar client-side para evitar índices compuestos
+                final docs = List.of(snap.data?.docs ?? [])
+                  ..sort((a, b) {
+                    final tsA = a.data()['fechaCreacion'] as Timestamp?;
+                    final tsB = b.data()['fechaCreacion'] as Timestamp?;
+                    if (tsA == null) return 1;
+                    if (tsB == null) return -1;
+                    return tsB.compareTo(tsA);
+                  });
 
                 // Filtrar por búsqueda en memoria
                 final filtrados = _query.isEmpty
@@ -208,13 +231,13 @@ class _SolicitudesBiomedicoScreenState
   }
 
   Stream<QuerySnapshot<Map<String, dynamic>>> _buildQuery() {
-    Query<Map<String, dynamic>> q = FirebaseFirestore.instance
-        .collection('incidencias')
-        .orderBy('fechaCreacion', descending: true);
+    final col = FirebaseFirestore.instance.collection('incidencias');
 
-    if (_filtro != 'Todas') {
-      q = q.where('estado', isEqualTo: _filtro);
-    }
+    // Filtrar por estado y ordenar por fecha a la vez exige un índice
+    // compuesto; con filtro se ordena en el cliente.
+    final q = _filtro == 'Todas'
+        ? col.orderBy('fechaCreacion', descending: true)
+        : col.where('estado', isEqualTo: _filtro);
 
     return q.limit(50).snapshots();
   }
@@ -253,7 +276,7 @@ class _SolicitudCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
           boxShadow: [
             BoxShadow(
-                color: Colors.black.withOpacity(0.05),
+                color: Colors.black.withValues(alpha: 0.05),
                 blurRadius: 8,
                 offset: const Offset(0, 2))
           ],
@@ -269,7 +292,7 @@ class _SolicitudCard extends StatelessWidget {
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: AppColors.primary.withOpacity(0.08),
+                      color: AppColors.primary.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Icon(Icons.medical_services_outlined,

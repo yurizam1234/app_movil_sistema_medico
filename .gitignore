@@ -43,3 +43,12 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Firma de la app (no subir a git)
+android/key.properties
+*.jks
+*.keystore
+
+# Archivos del editor
+.vscode/
+.VSCodeCounter/

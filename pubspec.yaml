@@ -21,6 +21,12 @@ dependencies:
   image_picker: ^1.1.2
   mobile_scanner: ^5.2.3
   qr_flutter: ^4.1.0
+  flutter_local_notifications: ^19.5.0
+  pdf: ^3.12.0
+  printing: ^5.14.3
+  image: ">=4.9.2 <4.10.0"
+  share_plus: ^13.3.1
+  camera: ^0.12.2
 
 dev_dependencies:
   flutter_test:
@@ -35,3 +41,6 @@ flutter:
     - assets/images/logo_medcontrol.jpg
     - assets/images/medico.webp
     - assets/images/equipos.jpg
+    - assets/images/chatbot.png
+    - assets/images/logo1.png
+    - assets/images/logo_login.jpg

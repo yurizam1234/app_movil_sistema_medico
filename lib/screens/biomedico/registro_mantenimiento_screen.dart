@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import '../../config/app_colors.dart';
+import '../../config/firebase_errors.dart';
 import '../../models/mantenimiento.dart';
+import '../../services/foto_service.dart';
+import '../../widgets/camara_screen.dart';
+import '../../services/notificacion_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  REGISTRO DE MANTENIMIENTO 2.0
@@ -33,7 +36,6 @@ class _RegistroMantenimientoScreenState
   final _diagCtrl      = TextEditingController();
   final _accionesCtrl  = TextEditingController();
   final _obsCtrl       = TextEditingController();
-  final _picker        = ImagePicker();
 
   // ── Tiempo ────────────────────────────────────────────────────────
   DateTime _horaInicio = DateTime.now();
@@ -111,22 +113,18 @@ class _RegistroMantenimientoScreenState
   }
 
   Future<void> _pickImage(ImageSource source, List<File> lista) async {
-    final xfile = await _picker.pickImage(
-        source: source, imageQuality: 80, maxWidth: 1280);
-    if (xfile == null) return;
-    setState(() => lista.add(File(xfile.path)));
+    final foto = await CamaraScreen.obtenerFoto(context, source);
+    if (foto == null || !mounted) return;
+    setState(() => lista.add(foto));
   }
 
-  // ── Subir fotos a Storage ──────────────────────────────────────────
+  // ── Subir fotos (Firestore, ver FotoService) ───────────────────────
   Future<List<String>> _subirFotos(
       List<File> files, String mantId, String seccion) async {
     final urls = <String>[];
-    for (var i = 0; i < files.length; i++) {
-      final ref = FirebaseStorage.instance
-          .ref('mantenimientos/$mantId/${seccion}_$i.jpg');
-      final task = await ref.putFile(
-          files[i], SettableMetadata(contentType: 'image/jpeg'));
-      urls.add(await task.ref.getDownloadURL());
+    for (final f in files) {
+      urls.add(await FotoService.subir(f,
+          contexto: 'mantenimientos', refId: mantId));
     }
     return urls;
   }
@@ -272,8 +270,14 @@ class _RegistroMantenimientoScreenState
       await docRef.set(mantenimiento.toJson());
 
       // Actualizar incidencia
-      final nuevoEstado =
-          _estadoFinal == 'Operativo' ? 'Resuelta' : 'Cerrada';
+      // Solo se cierra la incidencia cuando el trabajo terminó; si el
+      // equipo queda en observación o esperando repuesto, sigue activa.
+      final nuevoEstado = switch (_estadoFinal) {
+        'Operativo'          => 'Resuelta',
+        'En observación'     => 'En Proceso',
+        'Pendiente repuesto' => 'Esperando repuesto',
+        _                    => 'Cerrada',
+      };
       await FirebaseFirestore.instance
           .collection('incidencias')
           .doc(widget.incidenciaId)
@@ -295,14 +299,34 @@ class _RegistroMantenimientoScreenState
       // Actualizar equipo
       if (widget.equipoData['id'] != null &&
           widget.equipoData['id'] != 'OTRO') {
-        await FirebaseFirestore.instance
+        final equipoRef = FirebaseFirestore.instance
             .collection('equipos')
-            .doc(widget.equipoData['id'] as String)
-            .update({
-          'estado': _estadoFinal,
-          'ultimoMantenimiento': Timestamp.fromDate(ahora),
-        });
+            .doc(widget.equipoData['id'] as String);
+        if ((await equipoRef.get()).exists) {
+          await equipoRef.update({
+            'estado': _estadoFinal,
+            'ultimoMantenimiento': Timestamp.fromDate(ahora),
+          });
+        }
       }
+
+      if (_estadoFinal == 'Fuera de servicio') {
+        await NotificacionService.aGerencia(
+          titulo: 'Equipo crítico: ${widget.equipoNombre} fuera de servicio',
+          cuerpo: 'Tras el mantenimiento quedó fuera de servicio. '
+              '${_diagCtrl.text.trim()}',
+          tipo: 'critico',
+          incidenciaId: widget.incidenciaId,
+        );
+      }
+
+      NotificacionService.aEnfermera(
+        widget.incidenciaId,
+        titulo: 'Mantenimiento registrado: ${widget.equipoNombre}',
+        cuerpo: 'Estado del equipo: $_estadoFinal · '
+            'Solicitud: $nuevoEstado',
+        tipo: 'mantenimiento',
+      );
 
       if (!mounted) return;
       setState(() => _guardando = false);
@@ -310,7 +334,7 @@ class _RegistroMantenimientoScreenState
     } catch (e) {
       if (!mounted) return;
       setState(() => _guardando = false);
-      _snack('Error: ${e.toString()}');
+      _snack(mensajeErrorFirebase(e));
     }
   }
 
@@ -412,7 +436,7 @@ class _RegistroMantenimientoScreenState
                   Container(
                     width: 48, height: 48,
                     decoration: BoxDecoration(
-                        color: AppColors.primary.withOpacity(0.08),
+                        color: AppColors.primary.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(12)),
                     child: const Icon(Icons.medical_services_outlined,
                         color: AppColors.primary, size: 24),
@@ -873,7 +897,7 @@ class _FotoSeccion extends StatelessWidget {
                       label: const Text('Foto', style: TextStyle(fontSize: 12)),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: color,
-                        side: BorderSide(color: color.withOpacity(0.5)),
+                        side: BorderSide(color: color.withValues(alpha: 0.5)),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8)),
                         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -906,17 +930,6 @@ class _SelectorRepuestosSheetState extends State<_SelectorRepuestosSheet> {
     _searchCtrl.dispose();
     super.dispose();
   }
-
-  // Demo data para cuando Firestore no tiene repuestos
-  static const _demo = [
-    {'id': 'REP001', 'nombre': 'Cable ECG 10 derivaciones',  'codigo': 'REP-001', 'cantidad': 15, 'ubicacion': 'Almacén A'},
-    {'id': 'REP002', 'nombre': 'Sensor SpO2 adulto',          'codigo': 'REP-002', 'cantidad': 8,  'ubicacion': 'Almacén B'},
-    {'id': 'REP003', 'nombre': 'Batería Monitor 7.4V',        'codigo': 'REP-003', 'cantidad': 4,  'ubicacion': 'Almacén A'},
-    {'id': 'REP004', 'nombre': 'Fuente de Alimentación 12V',  'codigo': 'REP-004', 'cantidad': 3,  'ubicacion': 'Almacén C'},
-    {'id': 'REP005', 'nombre': 'Fusible 3A 250V',             'codigo': 'REP-005', 'cantidad': 40, 'ubicacion': 'Almacén General'},
-    {'id': 'REP006', 'nombre': 'Manguito presión adulto',     'codigo': 'REP-006', 'cantidad': 12, 'ubicacion': 'Almacén B'},
-    {'id': 'REP007', 'nombre': 'Pantalla LCD 7"',             'codigo': 'REP-007', 'cantidad': 2,  'ubicacion': 'Almacén C'},
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -973,22 +986,18 @@ class _SelectorRepuestosSheetState extends State<_SelectorRepuestosSheet> {
               builder: (_, snap) {
                 final docs = snap.data?.docs ?? [];
 
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
                 if (docs.isEmpty) {
-                  // Usar datos demo
-                  final filtrados = _query.isEmpty
-                      ? _demo
-                      : _demo.where((r) => (r['nombre'] as String)
-                          .toLowerCase()
-                          .contains(_query)).toList();
-                  return ListView.builder(
-                    controller: scrollCtrl,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 4),
-                    itemCount: filtrados.length,
-                    itemBuilder: (_, i) => _RepuestoTile(
-                      data: Map<String, dynamic>.from(filtrados[i]),
-                      onTap: () =>
-                          Navigator.pop(ctx, Map<String, dynamic>.from(filtrados[i])),
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'No hay repuestos registrados en el inventario.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppColors.textSecondary),
+                      ),
                     ),
                   );
                 }
@@ -1035,7 +1044,7 @@ class _RepuestoTile extends StatelessWidget {
       onTap: cantidad > 0 ? onTap : null,
       leading: CircleAvatar(
         backgroundColor: cantidad > 0
-            ? AppColors.primary.withOpacity(0.1)
+            ? AppColors.primary.withValues(alpha: 0.1)
             : Colors.grey.shade100,
         child: Icon(Icons.build_outlined,
             color: cantidad > 0 ? AppColors.primary : Colors.grey,
@@ -1052,8 +1061,8 @@ class _RepuestoTile extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: cantidad > 0
-              ? AppColors.resolved.withOpacity(0.1)
-              : AppColors.error.withOpacity(0.1),
+              ? AppColors.resolved.withValues(alpha: 0.1)
+              : AppColors.error.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Text(

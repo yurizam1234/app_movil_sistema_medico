@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
+import '../../services/exportar.dart';
+import '../../services/reporte_general.dart';
+import '../../widgets/boton_exportar.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  REPORTES ADMINISTRADOR
@@ -13,21 +15,9 @@ class ReportesAdminScreen extends StatefulWidget {
 }
 
 class _ReportesAdminScreenState extends State<ReportesAdminScreen> {
-  bool _cargando = true;
-
-  // KPIs
-  int _totalEquipos       = 0;
-  int _fueraServicio      = 0;
-  int _totalIncidencias   = 0;
-  int _resueltas          = 0;
-  double _tiempoRespuesta = 0;
-  double _tiempoReparacion= 0;
-
-  // Rankings
-  final List<_RankItem> _biomedicos   = [];
-  final List<_RankItem> _equiposFallas= [];
-  final List<_RankItem> _areas        = [];
-  final List<_RankItem> _hospitales   = [];
+  ReporteGeneral? _r;
+  String? _error;
+  bool _exportando = false;
 
   @override
   void initState() {
@@ -37,110 +27,44 @@ class _ReportesAdminScreenState extends State<ReportesAdminScreen> {
 
   Future<void> _cargarDatos() async {
     try {
-      final results = await Future.wait([
-        FirebaseFirestore.instance.collection('equipos').get(),
-        FirebaseFirestore.instance.collection('incidencias').get(),
-      ]);
-
-      final equiposSnap = results[0] as QuerySnapshot<Map<String, dynamic>>;
-      final incSnap     = results[1] as QuerySnapshot<Map<String, dynamic>>;
-
-      int fuera = 0;
-      final Map<String, int> fallas = {};
-      for (final d in equiposSnap.docs) {
-        if ((d.data()['estado'] ?? '') == 'Fuera de servicio') fuera++;
-        final nombre = d.data()['nombre'] as String? ?? d.id;
-        fallas[nombre] = 0;
-      }
-
-      int resueltas = 0;
-      final Map<String, int> bios   = {};
-      final Map<String, int> areas  = {};
-      final Map<String, int> hosp   = {};
-
-      for (final d in incSnap.docs) {
-        final data   = d.data();
-        final estado = data['estado'] as String? ?? '';
-        if (estado == 'Resuelta' || estado == 'Cerrada') resueltas++;
-
-        final tecnico  = data['tecnicoNombre'] as String? ?? '';
-        final equipoN  = data['equipoNombre']  as String? ?? '';
-        final area     = data['equipoArea']    as String? ?? 'Sin área';
-        final hospital = data['equipo']?['hospital'] as String? ?? '—';
-
-        if (tecnico.isNotEmpty) bios[tecnico] = (bios[tecnico] ?? 0) + 1;
-        if (equipoN.isNotEmpty) {
-          fallas[equipoN] = (fallas[equipoN] ?? 0) + 1;
-        }
-        areas[area]    = (areas[area]    ?? 0) + 1;
-        hosp[hospital] = (hosp[hospital] ?? 0) + 1;
-      }
-
-      List<_RankItem> _toRank(Map<String, int> m) {
-        final list = m.entries.toList()
-          ..sort((a, b) => b.value.compareTo(a.value));
-        return list.take(5).map((e) => _RankItem(e.key, e.value)).toList();
-      }
-
-      if (mounted) {
-        setState(() {
-          _totalEquipos        = equiposSnap.docs.length;
-          _fueraServicio       = fuera;
-          _totalIncidencias    = incSnap.docs.length;
-          _resueltas           = resueltas;
-          _tiempoRespuesta     = 2.4;
-          _tiempoReparacion    = 4.8;
-          _biomedicos         ..clear()..addAll(_toRank(bios));
-          _equiposFallas      ..clear()..addAll(_toRank(fallas));
-          _areas              ..clear()..addAll(_toRank(areas));
-          _hospitales         ..clear()..addAll(_toRank(hosp));
-          _cargando = false;
-        });
-      }
+      final r = await ReporteGeneral.cargar();
+      if (mounted) setState(() { _r = r; _error = null; });
     } catch (_) {
-      // Demo data
       if (mounted) {
-        setState(() {
-          _totalEquipos     = 142;
-          _fueraServicio    = 5;
-          _totalIncidencias = 89;
-          _resueltas        = 70;
-          _tiempoRespuesta  = 2.4;
-          _tiempoReparacion = 4.8;
-          _biomedicos.addAll([
-            _RankItem('Carlos Quispe', 28),
-            _RankItem('Pedro Ramos',   22),
-            _RankItem('Luis Torres',   18),
-            _RankItem('Marco Silva',   12),
-            _RankItem('Ana Mendez',     9),
-          ]);
-          _equiposFallas.addAll([
-            _RankItem('Monitor Cardíaco XR-200', 12),
-            _RankItem('Ventilador VM-300',        9),
-            _RankItem('Bomba de Infusión BIF-012', 7),
-            _RankItem('Desfibrilador DEF-003',     5),
-            _RankItem('Ecógrafo ECO-100',          4),
-          ]);
-          _areas.addAll([
-            _RankItem('UCI',          24),
-            _RankItem('Urgencias',    19),
-            _RankItem('Neonatología', 15),
-            _RankItem('Cirugía',      12),
-            _RankItem('Pediatría',     9),
-          ]);
-          _hospitales.addAll([
-            _RankItem('Hospital Q&Q',     45),
-            _RankItem('Clínica del Norte',32),
-            _RankItem('Hospital Central', 12),
-          ]);
-          _cargando = false;
-        });
+        setState(() => _error =
+            'No se pudieron cargar los reportes. Revisa tu conexión.');
       }
     }
   }
 
+  /// Genera el archivo con los datos actuales y abre el menú del sistema
+  /// para guardarlo (Descargas, Drive) o compartirlo (WhatsApp, correo...).
+  Future<void> _exportar(bool comoPdf) async {
+    final r = _r;
+    if (r == null) return;
+    setState(() => _exportando = true);
+    try {
+      if (comoPdf) {
+        await Exportar.compartirPdf(
+            ReporteGeneral.titulo, 'Reporte_MedControl', r.generado, r.tablas());
+      } else {
+        await Exportar.compartirExcel(
+            ReporteGeneral.titulo, 'Reporte_MedControl', r.generado, r.tablas());
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('No se pudo generar el archivo'),
+            behavior: SnackBarBehavior.floating));
+      }
+    }
+    if (mounted) setState(() => _exportando = false);
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final r = _r;
+    return Scaffold(
         backgroundColor: AppColors.background,
         appBar: AppBar(
           backgroundColor: AppColors.primary,
@@ -149,28 +73,36 @@ class _ReportesAdminScreenState extends State<ReportesAdminScreen> {
               style: TextStyle(fontWeight: FontWeight.bold)),
           elevation: 0,
           actions: [
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.file_download_outlined, color: Colors.white),
-              onSelected: (v) => ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                    content: Text('Exportar como $v — próximamente'),
-                    behavior: SnackBarBehavior.floating),
-              ),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'PDF',   child: Text('Exportar PDF')),
-                PopupMenuItem(value: 'Excel', child: Text('Exportar Excel')),
-                PopupMenuItem(value: 'CSV',   child: Text('Exportar CSV')),
-              ],
+            BotonExportar(
+              ocupado: _exportando,
+              habilitado: r != null,
+              onPdf: () => _exportar(true),
+              onExcel: () => _exportar(false),
             ),
           ],
         ),
-        body: _cargando
+        body: _error != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.cloud_off_rounded, size: 64, color: Colors.grey.shade300),
+                    const SizedBox(height: 12),
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                        onPressed: () {
+                          setState(() => _error = null);
+                          _cargarDatos();
+                        },
+                        child: const Text('Reintentar')),
+                  ]),
+                ),
+              )
+            : r == null
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
-                onRefresh: () async {
-                  setState(() => _cargando = true);
-                  await _cargarDatos();
-                },
+                onRefresh: _cargarDatos,
                 child: ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
@@ -179,68 +111,78 @@ class _ReportesAdminScreenState extends State<ReportesAdminScreen> {
                     const SizedBox(height: 12),
                     GridView.count(
                       shrinkWrap: true,
+                      padding: EdgeInsets.zero,
                       physics: const NeverScrollableScrollPhysics(),
                       crossAxisCount: 2,
                       crossAxisSpacing: 12,
                       mainAxisSpacing: 12,
                       childAspectRatio: 1.5,
                       children: [
-                        _KpiCard('Equipos registrados',  '$_totalEquipos',     Icons.medical_services_outlined, AppColors.primary),
-                        _KpiCard('Fuera de servicio',    '$_fueraServicio',    Icons.warning_amber_outlined,    AppColors.error),
-                        _KpiCard('Total incidencias',    '$_totalIncidencias', Icons.report_outlined,           AppColors.pending),
-                        _KpiCard('Resueltas',            '$_resueltas',        Icons.check_circle_outline,      AppColors.resolved),
-                        _KpiCard('T. respuesta prom.',   '${_tiempoRespuesta.toStringAsFixed(1)}h', Icons.timer_outlined, AppColors.accent),
-                        _KpiCard('T. reparación prom.',  '${_tiempoReparacion.toStringAsFixed(1)}h',Icons.build_outlined, const Color(0xFF7B52AB)),
+                        _KpiCard('Equipos registrados',  '${r.totalEquipos}',     Icons.medical_services_outlined, AppColors.primary),
+                        _KpiCard('Fuera de servicio',    '${r.fueraServicio}',    Icons.warning_amber_outlined,    AppColors.error),
+                        _KpiCard('Total incidencias',    '${r.totalIncidencias}', Icons.report_outlined,           AppColors.pending),
+                        _KpiCard('Resueltas',            '${r.resueltas}',        Icons.check_circle_outline,      AppColors.resolved),
+                        _KpiCard('T. respuesta prom.',   ReporteGeneral.horas(r.tiempoRespuesta),  Icons.timer_outlined, AppColors.accent),
+                        _KpiCard('T. reparación prom.',  ReporteGeneral.horas(r.tiempoReparacion), Icons.build_outlined, AppColors.inProcess),
                       ],
                     ),
 
                     const SizedBox(height: 24),
 
-                    // Biomédicos con mayor carga
                     _RankingCard(
                       titulo: 'Biomédicos con mayor carga',
                       icon:   Icons.person_outline,
                       color:  AppColors.primary,
-                      items:  _biomedicos,
+                      items:  r.biomedicos,
                       label:  'incidencias',
                     ),
-
                     const SizedBox(height: 16),
-
                     _RankingCard(
                       titulo: 'Equipos con más fallas',
                       icon:   Icons.medical_services_outlined,
                       color:  AppColors.error,
-                      items:  _equiposFallas,
+                      items:  r.equiposFallas,
                       label:  'fallas',
                     ),
-
                     const SizedBox(height: 16),
-
                     _RankingCard(
                       titulo: 'Áreas con más incidencias',
                       icon:   Icons.location_on_outlined,
                       color:  AppColors.pending,
-                      items:  _areas,
+                      items:  r.areas,
                       label:  'casos',
                     ),
-
-                    const SizedBox(height: 16),
-
-                    if (_hospitales.isNotEmpty)
-                      _RankingCard(
-                        titulo: 'Hospitales con más incidencias',
-                        icon:   Icons.local_hospital_outlined,
-                        color:  AppColors.accent,
-                        items:  _hospitales,
-                        label:  'casos',
+                    const SizedBox(height: 24),
+                    Row(children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _exportando ? null : () => _exportar(true),
+                          style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              padding: const EdgeInsets.symmetric(vertical: 14)),
+                          icon: const Icon(Icons.picture_as_pdf_outlined),
+                          label: const Text('PDF'),
+                        ),
                       ),
-
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _exportando ? null : () => _exportar(false),
+                          style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.resolved,
+                              side: const BorderSide(color: AppColors.resolved),
+                              padding: const EdgeInsets.symmetric(vertical: 14)),
+                          icon: const Icon(Icons.table_chart_outlined),
+                          label: const Text('Excel'),
+                        ),
+                      ),
+                    ]),
                     const SizedBox(height: 24),
                   ],
                 ),
               ),
       );
+  }
 }
 
 class _KpiCard extends StatelessWidget {
@@ -298,7 +240,7 @@ class _RankingCard extends StatelessWidget {
   final String titulo, label;
   final IconData icon;
   final Color color;
-  final List<_RankItem> items;
+  final List<RankItem> items;
 
   const _RankingCard({
     required this.titulo, required this.icon,
@@ -396,12 +338,6 @@ class _RankingCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _RankItem {
-  final String nombre;
-  final int valor;
-  const _RankItem(this.nombre, this.valor);
 }
 
 class _STitle extends StatelessWidget {

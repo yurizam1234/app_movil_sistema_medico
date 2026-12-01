@@ -183,7 +183,7 @@ class _PerfilBiomedicoScreenState extends State<PerfilBiomedicoScreen> {
                             CircleAvatar(
                               radius: 52,
                               backgroundColor:
-                                  AppColors.primary.withOpacity(0.15),
+                                  AppColors.primary.withValues(alpha: 0.15),
                               backgroundImage: _usuario?.photoUrl.isNotEmpty == true
                                   ? NetworkImage(_usuario!.photoUrl)
                                   : null,
@@ -242,7 +242,7 @@ class _PerfilBiomedicoScreenState extends State<PerfilBiomedicoScreen> {
                       borderRadius: BorderRadius.circular(16),
                       boxShadow: [
                         BoxShadow(
-                            color: Colors.black.withOpacity(0.05),
+                            color: Colors.black.withValues(alpha: 0.05),
                             blurRadius: 8,
                             offset: const Offset(0, 2))
                       ],
@@ -329,7 +329,7 @@ class _PerfilBiomedicoScreenState extends State<PerfilBiomedicoScreen> {
                       borderRadius: BorderRadius.circular(14),
                       boxShadow: [
                         BoxShadow(
-                            color: Colors.black.withOpacity(0.05),
+                            color: Colors.black.withValues(alpha: 0.05),
                             blurRadius: 6,
                             offset: const Offset(0, 2))
                       ],
@@ -424,7 +424,7 @@ class _CampoSeccion extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.05),
+              color: Colors.black.withValues(alpha: 0.05),
               blurRadius: 6,
               offset: const Offset(0, 2))
         ],

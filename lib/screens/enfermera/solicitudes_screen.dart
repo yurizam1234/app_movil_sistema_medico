@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../config/app_colors.dart';
 import '../../models/incidencia.dart';
 import '../../widgets/status_chip.dart';
@@ -21,8 +23,32 @@ class _SolicitudesEnfermeraScreenState
   String _query = '';
   String _filtroEstado = 'Todas';
 
-  // Demo data — TODO: cargar desde Firestore con StreamBuilder
-  final List<Incidencia> _todas = IncidenciaDemo.lista;
+  // Incidencias registradas por la enfermera autenticada. Se ordenan en el
+  // cliente para no requerir un índice compuesto (enfermeraId + fecha).
+  late final Stream<List<Incidencia>> _stream = FirebaseFirestore.instance
+      .collection('incidencias')
+      .where(
+        'enfermeraId',
+        isEqualTo: FirebaseAuth.instance.currentUser?.uid ?? '',
+      )
+      .snapshots()
+      .map(
+        (snap) =>
+            snap.docs.map(_leer).whereType<Incidencia>().toList()
+              ..sort((a, b) => b.fechaCreacion.compareTo(a.fechaCreacion)),
+      );
+
+  // Un documento con formato inesperado no debe ocultar todas las demás.
+  static Incidencia? _leer(DocumentSnapshot<Map<String, dynamic>> doc) {
+    try {
+      return Incidencia.fromFirestore(doc);
+    } catch (e) {
+      debugPrint('Incidencia ${doc.id} con formato inválido: $e');
+      return null;
+    }
+  }
+
+  List<Incidencia> _todas = const [];
 
   static const _estados = [
     'Todas',
@@ -36,7 +62,8 @@ class _SolicitudesEnfermeraScreenState
     return _todas.where((inc) {
       final matchEstado =
           _filtroEstado == 'Todas' || inc.estado == _filtroEstado;
-      final matchQuery = _query.isEmpty ||
+      final matchQuery =
+          _query.isEmpty ||
           inc.equipoNombre.toLowerCase().contains(_query.toLowerCase()) ||
           inc.tipoIncidencia.toLowerCase().contains(_query.toLowerCase()) ||
           inc.area.toLowerCase().contains(_query.toLowerCase()) ||
@@ -48,14 +75,10 @@ class _SolicitudesEnfermeraScreenState
   Map<String, int> get _contadores {
     return {
       'Todas': _todas.length,
-      'Pendiente':
-          _todas.where((i) => i.estado == 'Pendiente').length,
-      'Asignada':
-          _todas.where((i) => i.estado == 'Asignada').length,
-      'En Proceso':
-          _todas.where((i) => i.estado == 'En Proceso').length,
-      'Resuelta':
-          _todas.where((i) => i.estado == 'Resuelta').length,
+      'Pendiente': _todas.where((i) => i.estado == 'Pendiente').length,
+      'Asignada': _todas.where((i) => i.estado == 'Asignada').length,
+      'En Proceso': _todas.where((i) => i.estado == 'En Proceso').length,
+      'Resuelta': _todas.where((i) => i.estado == 'Resuelta').length,
     };
   }
 
@@ -67,131 +90,186 @@ class _SolicitudesEnfermeraScreenState
 
   @override
   Widget build(BuildContext context) {
-    final lista = _filtradas;
-    final cont = _contadores;
-
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(title: const Text('Mis Solicitudes')),
-      body: Column(
-        children: [
-          // ── Buscador ──────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: (v) => setState(() => _query = v),
-              decoration: InputDecoration(
-                hintText: 'Buscar por equipo, tipo, área o ID...',
-                prefixIcon: const Icon(Icons.search,
-                    color: AppColors.textSecondary),
-                suffixIcon: _query.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          setState(() => _query = '');
-                        })
-                    : null,
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+      body: StreamBuilder<List<Incidencia>>(
+        stream: _stream,
+        builder: (context, snap) {
+          if (snap.hasError) return _buildError();
+          if (!snap.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          _todas = snap.data!;
+          return _buildContenido();
+        },
+      ),
+    );
+  }
+
+  Widget _buildContenido() {
+    final lista = _filtradas;
+    final cont = _contadores;
+
+    return Column(
+      children: [
+        // ── Buscador ──────────────────────────────────────────────
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: TextField(
+            controller: _searchCtrl,
+            onChanged: (v) => setState(() => _query = v),
+            decoration: InputDecoration(
+              hintText: 'Buscar por equipo, tipo, área o ID...',
+              prefixIcon: const Icon(
+                Icons.search,
+                color: AppColors.textSecondary,
               ),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
             ),
           ),
+        ),
 
-          // ── Filtros por estado ────────────────────────────────────
-          SizedBox(
-            height: 52,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              scrollDirection: Axis.horizontal,
-              itemCount: _estados.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final e = _estados[i];
-                final sel = _filtroEstado == e;
-                final count = cont[e] ?? 0;
+        // ── Filtros por estado ────────────────────────────────────
+        SizedBox(
+          height: 52,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            scrollDirection: Axis.horizontal,
+            itemCount: _estados.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (context, i) {
+              final e = _estados[i];
+              final sel = _filtroEstado == e;
+              final count = cont[e] ?? 0;
 
-                return GestureDetector(
-                  onTap: () => setState(() => _filtroEstado = e),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: sel ? AppColors.primary : Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                          color: sel ? AppColors.primary : AppColors.divider,
-                          width: sel ? 0 : 1.5),
-                      boxShadow: sel
-                          ? [
-                              BoxShadow(
-                                  color: AppColors.primary.withOpacity(0.25),
-                                  blurRadius: 6)
-                            ]
-                          : [],
+              return GestureDetector(
+                onTap: () => setState(() => _filtroEstado = e),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: sel ? AppColors.primary : Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: sel ? AppColors.primary : AppColors.divider,
+                      width: sel ? 0 : 1.5,
                     ),
-                    child: Row(
-                      children: [
-                        Text(e,
-                            style: TextStyle(
-                                color: sel ? Colors.white : AppColors.textSecondary,
-                                fontWeight: sel ? FontWeight.bold : FontWeight.normal,
-                                fontSize: 13)),
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: sel
-                                ? Colors.white.withOpacity(0.25)
-                                : AppColors.surfaceVariant,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '$count',
-                            style: TextStyle(
-                              color: sel ? Colors.white : AppColors.textSecondary,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
+                    boxShadow: sel
+                        ? [
+                            BoxShadow(
+                              color: AppColors.primary.withOpacity(0.25),
+                              blurRadius: 6,
                             ),
+                          ]
+                        : [],
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        e,
+                        style: TextStyle(
+                          color: sel ? Colors.white : AppColors.textSecondary,
+                          fontWeight: sel ? FontWeight.bold : FontWeight.normal,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: sel
+                              ? Colors.white.withOpacity(0.25)
+                              : AppColors.surfaceVariant,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$count',
+                          style: TextStyle(
+                            color: sel ? Colors.white : AppColors.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
+        ),
 
-          // ── Lista de solicitudes ──────────────────────────────────
-          Expanded(
-            child: lista.isEmpty
-                ? _buildEmpty()
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: lista.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (context, i) => _SolicitudCard(
-                      incidencia: lista[i],
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => DetalleSolicitudEnfermeraScreen(
-                            incidencia: lista[i],
-                          ),
+        // ── Lista de solicitudes ──────────────────────────────────
+        Expanded(
+          child: lista.isEmpty
+              ? _buildEmpty()
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  itemCount: lista.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (context, i) => _SolicitudCard(
+                    incidencia: lista[i],
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => DetalleSolicitudEnfermeraScreen(
+                          incidencia: lista[i],
                         ),
                       ),
                     ),
                   ),
-          ),
-        ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildError() {
+    return const Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 64,
+              color: AppColors.textLight,
+            ),
+            SizedBox(height: 16),
+            Text(
+              'No se pudieron cargar tus solicitudes.\nVerifica tu conexión e intenta nuevamente.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 15,
+                height: 1.5,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -213,7 +291,10 @@ class _SolicitudesEnfermeraScreenState
                 : 'No tienes solicitudes\n$_filtroEstado${_filtroEstado == 'Todas' ? '' : 's'}',
             textAlign: TextAlign.center,
             style: const TextStyle(
-                color: AppColors.textSecondary, fontSize: 15, height: 1.5),
+              color: AppColors.textSecondary,
+              fontSize: 15,
+              height: 1.5,
+            ),
           ),
         ],
       ),
@@ -242,9 +323,10 @@ class _SolicitudCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           boxShadow: [
             BoxShadow(
-                color: Colors.black.withOpacity(0.06),
-                blurRadius: 10,
-                offset: const Offset(0, 3))
+              color: Colors.black.withOpacity(0.06),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
           ],
         ),
         child: Column(
@@ -254,7 +336,8 @@ class _SolicitudCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
               decoration: const BoxDecoration(
                 border: Border(
-                    bottom: BorderSide(color: AppColors.divider, width: 0.8)),
+                  bottom: BorderSide(color: AppColors.divider, width: 0.8),
+                ),
               ),
               child: Row(
                 children: [
@@ -277,33 +360,40 @@ class _SolicitudCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          inc.equipoNombre,
+                          inc.equipoNombre.trim().isEmpty
+                              ? 'Equipo sin nombre'
+                              : inc.equipoNombre,
                           style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              color: AppColors.textPrimary),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: AppColors.textPrimary,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2),
-                        Row(
-                          children: [
-                            const Icon(Icons.location_on_outlined,
+                        if (inc.area.trim().isNotEmpty)
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.location_on_outlined,
                                 size: 11,
-                                color: AppColors.textSecondary),
-                            const SizedBox(width: 2),
-                            Expanded(
-                              child: Text(
-                                inc.area,
-                                style: const TextStyle(
-                                    color: AppColors.textSecondary,
-                                    fontSize: 12),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                color: AppColors.textSecondary,
                               ),
-                            ),
-                          ],
-                        ),
+                              const SizedBox(width: 2),
+                              Expanded(
+                                child: Text(
+                                  inc.area,
+                                  style: const TextStyle(
+                                    color: AppColors.textSecondary,
+                                    fontSize: 12,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
                       ],
                     ),
                   ),
@@ -313,27 +403,33 @@ class _SolicitudCard extends StatelessWidget {
             ),
 
             // ── Cuerpo ────────────────────────────────────────────
+            // Wrap: en pantallas angostas los datos bajan a otra línea en
+            // lugar de desbordarse.
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-              child: Row(
-                children: [
-                  // Tipo
-                  _InfoPill(
-                    icon: Icons.label_outline,
-                    text: inc.tipoIncidencia,
-                    color: AppColors.secondary,
-                  ),
-                  const SizedBox(width: 8),
-                  // Fecha
-                  _InfoPill(
-                    icon: Icons.calendar_today_outlined,
-                    text: _formatFecha(inc.fechaCreacion),
-                    color: AppColors.textSecondary,
-                  ),
-                  const Spacer(),
-                  // Técnico asignado
-                  _TecnicoIndicator(tieneTecnico: inc.tieneTecnico),
-                ],
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    // Tipo
+                    _InfoPill(
+                      icon: Icons.label_outline,
+                      text: inc.tipoIncidencia,
+                      color: AppColors.secondary,
+                    ),
+                    // Fecha
+                    _InfoPill(
+                      icon: Icons.calendar_today_outlined,
+                      text: _formatFecha(inc.fechaCreacion),
+                      color: AppColors.textSecondary,
+                    ),
+                    // Técnico asignado
+                    _TecnicoIndicator(tieneTecnico: inc.tieneTecnico),
+                  ],
+                ),
               ),
             ),
 
@@ -342,27 +438,48 @@ class _SolicitudCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                        color: AppColors.surfaceVariant,
-                        borderRadius: BorderRadius.circular(6)),
-                    child: Text('# ${inc.id}',
-                        style: const TextStyle(
+                  // El ID usa todo el espacio libre y solo se recorta si
+                  // de verdad no cabe junto a "Ver detalle".
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceVariant,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '# ${inc.id}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
                             color: AppColors.textSecondary,
                             fontSize: 11,
-                            fontWeight: FontWeight.w500)),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  const Spacer(),
-                  const Text('Ver detalle',
-                      style: TextStyle(
-                          color: AppColors.primary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600)),
+                  const SizedBox(width: 12),
+                  const Text(
+                    'Ver detalle',
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(width: 4),
-                  const Icon(Icons.arrow_forward_ios,
-                      size: 12, color: AppColors.primary),
+                  const Icon(
+                    Icons.arrow_forward_ios,
+                    size: 12,
+                    color: AppColors.primary,
+                  ),
                 ],
               ),
             ),
@@ -450,7 +567,7 @@ class _TecnicoIndicator extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Text(
-            'Técnico: ${tieneTecnico ? 'Asignado' : 'Sin asignar'}',
+            tieneTecnico ? 'Técnico asignado' : 'Sin técnico',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w600,
@@ -469,8 +586,11 @@ class _InfoPill extends StatelessWidget {
   final String text;
   final Color color;
 
-  const _InfoPill(
-      {required this.icon, required this.text, required this.color});
+  const _InfoPill({
+    required this.icon,
+    required this.text,
+    required this.color,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -479,9 +599,18 @@ class _InfoPill extends StatelessWidget {
       children: [
         Icon(icon, size: 12, color: color),
         const SizedBox(width: 4),
-        Text(text,
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                color: color, fontSize: 12, fontWeight: FontWeight.w500)),
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
       ],
     );
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../config/app_colors.dart';
+import '../../widgets/chatbot_avatar.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  CHATBOT ASISTENTE — MÓDULO ENFERMERA
@@ -139,8 +140,7 @@ class ChatBotEnfermeraScreen extends StatelessWidget {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
-            child: Icon(Icons.smart_toy_outlined,
-                color: Colors.white.withOpacity(0.85)),
+            child: const ChatbotAvatar(size: 30),
           ),
         ],
       ),
@@ -185,10 +185,11 @@ class ChatBotEnfermeraScreen extends StatelessWidget {
             width: 60,
             height: 60,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.2),
+              color: Colors.white,
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.smart_toy, color: Colors.white, size: 32),
+            padding: const EdgeInsets.all(6),
+            child: const ChatbotAvatar(size: 48),
           ),
           const SizedBox(width: 14),
           const Expanded(
@@ -328,8 +329,7 @@ class _FaqTileState extends State<_FaqTile>
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.smart_toy,
-                        color: AppColors.accent, size: 18),
+                    const ChatbotAvatar(size: 22),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(

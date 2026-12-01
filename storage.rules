@@ -1,0 +1,54 @@
+rules_version = '2';
+
+// ═══════════════════════════════════════════════════════════════════════
+//  MedControl — reglas de Firebase Storage
+//  Desplegar con:  firebase deploy --only storage
+//
+//  Rutas usadas por la app:
+//    incidencias/{incidenciaId}/foto_{i}.jpg     (enfermera)
+//    mantenimientos/{mantId}/{seccion}_{i}.jpg   (biomédico)
+//    chats/{incidenciaId}/{msgId}.jpg            (biomédico / enfermera)
+// ═══════════════════════════════════════════════════════════════════════
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function perfil() {
+      return firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function isStaff() {
+      return request.auth != null
+          && firestore.exists(/databases/(default)/documents/usuarios/$(request.auth.uid))
+          && perfil().get('estado', 'activo') != 'inactivo'
+          && perfil().get('activo', true) != false;
+    }
+
+    function isTecnico() {
+      return isStaff() && perfil().rol in ['biomedico', 'administrador'];
+    }
+
+    function imagenValida() {
+      return request.resource.size < 10 * 1024 * 1024
+          && request.resource.contentType.matches('image/.*');
+    }
+
+    // Las fotos se suben antes de crear el documento de la incidencia,
+    // por eso no se puede validar la propiedad contra Firestore aquí.
+    match /incidencias/{incidenciaId}/{file} {
+      allow read: if isStaff();
+      allow create: if isStaff() && imagenValida();
+    }
+
+    match /mantenimientos/{mantId}/{file} {
+      allow read: if isStaff();
+      allow create, update: if isTecnico() && imagenValida();
+    }
+
+    match /chats/{incidenciaId}/{file} {
+      allow read: if isStaff();
+      allow create: if isStaff() && imagenValida();
+    }
+
+    // Todo lo demás queda cerrado por defecto.
+  }
+}

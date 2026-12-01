@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../config/app_colors.dart';
+import '../../services/notificacion_service.dart';
+import '../../widgets/foto_remota.dart';
+import '../../widgets/mantenimiento_card.dart';
 import '../../widgets/status_chip.dart';
 import 'registro_mantenimiento_screen.dart';
 import 'chat_enfermeria_screen.dart';
@@ -56,6 +59,13 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
       ]),
     });
 
+    NotificacionService.aEnfermera(
+      incId,
+      titulo: 'Tu solicitud cambió a "$nuevoEstado"',
+      cuerpo: '${await NotificacionService.miNombre()} actualizó el estado.',
+      tipo: 'estado',
+    );
+
     if (ctx.mounted) {
       ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
         content: Text('Estado actualizado: $nuevoEstado'),
@@ -97,6 +107,12 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
         ]),
       });
       _comentCtrl.clear();
+      NotificacionService.aEnfermera(
+        incId,
+        titulo: 'Nueva observación del técnico',
+        cuerpo: texto.trim(),
+        tipo: 'observacion',
+      );
     } catch (_) {}
 
     if (mounted) setState(() => _enviandoComent = false);
@@ -136,7 +152,7 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
           const SizedBox(height: 8),
           ...estados.map((e) => ListTile(
                 leading: CircleAvatar(
-                  backgroundColor: StatusChip.colorFor(e).withOpacity(0.15),
+                  backgroundColor: StatusChip.colorFor(e).withValues(alpha: 0.15),
                   radius: 18,
                   child: Icon(Icons.circle,
                       size: 10, color: StatusChip.colorFor(e)),
@@ -206,7 +222,13 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
                 expandedHeight: 180,
                 backgroundColor: AppColors.primary,
                 foregroundColor: Colors.white,
-                flexibleSpace: FlexibleSpaceBar(
+                // El nombre ya se ve en el encabezado expandido; el título
+                // de la barra solo aparece cuando la cabecera se contrae.
+                flexibleSpace: LayoutBuilder(
+                  builder: (ctx, c) {
+                    final contraida = c.maxHeight <=
+                        kToolbarHeight + MediaQuery.paddingOf(ctx).top + 20;
+                    return FlexibleSpaceBar(
                   background: Container(
                     decoration: const BoxDecoration(
                       gradient: LinearGradient(
@@ -221,24 +243,36 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
                         const SizedBox(height: 40),
                         CircleAvatar(
                           radius: 38,
-                          backgroundColor: Colors.white.withOpacity(0.15),
+                          backgroundColor: Colors.white.withValues(alpha: 0.15),
                           child: const Icon(Icons.medical_services_outlined,
                               color: Colors.white, size: 36),
                         ),
                         const SizedBox(height: 8),
-                        Text(equipo,
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(equipo,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold)),
+                        ),
                         StatusChip(estado: estado, small: true),
                       ],
                     ),
                   ),
-                  title: Text(equipo,
-                      style: const TextStyle(fontSize: 16),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
+                  title: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 150),
+                    opacity: contraida ? 1 : 0,
+                    child: Text(equipo,
+                        style: const TextStyle(fontSize: 16),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                    );
+                  },
                 ),
               ),
 
@@ -316,18 +350,16 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
                           itemCount: fotos.length,
                           itemBuilder: (_, i) => ClipRRect(
                             borderRadius: BorderRadius.circular(10),
-                            child: Image.network(fotos[i],
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
-                                    color: AppColors.background,
-                                    child: const Icon(Icons.broken_image,
-                                        color: AppColors.textSecondary))),
+                            child: FotoRemota(fotos[i]),
                           ),
                         ),
                       ),
                     ],
 
                     const SizedBox(height: 14),
+
+                    // ── Mantenimiento registrado ───────────────────
+                    MantenimientosDeIncidencia(incidenciaId: widget.incidenciaId),
 
                     // ── Timeline ───────────────────────────────────
                     _Section(
@@ -434,6 +466,13 @@ class _DetalleOrdenScreenState extends State<DetalleOrdenScreen> {
                                     }
                                   ]),
                                 });
+                                NotificacionService.aEnfermera(
+                                  widget.incidenciaId,
+                                  titulo: 'Tu solicitud fue aceptada',
+                                  cuerpo: '${await NotificacionService.miNombre()} '
+                                      'atenderá: $equipo',
+                                  tipo: 'asignacion',
+                                );
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context)
                                       .showSnackBar(const SnackBar(
@@ -710,7 +749,7 @@ class _AccionBtn extends StatelessWidget {
             label: Text(label,
                 style: TextStyle(color: color, fontWeight: FontWeight.w600)),
             style: OutlinedButton.styleFrom(
-              side: BorderSide(color: color.withOpacity(0.5)),
+              side: BorderSide(color: color.withValues(alpha: 0.5)),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12)),
             ),

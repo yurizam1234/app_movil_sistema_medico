@@ -27,16 +27,32 @@ class ChatsRecientesScreen extends StatelessWidget {
         stream: FirebaseFirestore.instance
             .collection('incidencias')
             .where('tecnicoId', isEqualTo: uid)
-            .where('estado', whereIn: ['Asignada', 'En Proceso'])
-            .orderBy('fechaCreacion', descending: true)
+            .where('estado', whereIn: [
+              'Asignada', 'En Proceso', 'En diagnóstico', 'Esperando repuesto',
+            ])
             .limit(30)
             .snapshots(),
         builder: (ctx, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
+          if (snap.hasError) {
+            return const Center(
+              child: Text('No se pudieron cargar las conversaciones',
+                  style: TextStyle(
+                      color: AppColors.textSecondary, fontSize: 15)),
+            );
+          }
 
-          final docs = snap.data?.docs ?? [];
+          // Ordenar client-side para evitar índices compuestos
+          final docs = List.of(snap.data?.docs ?? [])
+            ..sort((a, b) {
+              final tsA = a.data()['fechaCreacion'] as Timestamp?;
+              final tsB = b.data()['fechaCreacion'] as Timestamp?;
+              if (tsA == null) return 1;
+              if (tsB == null) return -1;
+              return tsB.compareTo(tsA);
+            });
 
           if (docs.isEmpty) {
             return Center(
@@ -74,7 +90,7 @@ class ChatsRecientesScreen extends StatelessWidget {
 
               return ListTile(
                 leading: CircleAvatar(
-                  backgroundColor: AppColors.accent.withOpacity(0.15),
+                  backgroundColor: AppColors.accent.withValues(alpha: 0.15),
                   child: Text(
                     enfermera.isNotEmpty ? enfermera[0].toUpperCase() : 'E',
                     style: const TextStyle(
@@ -93,7 +109,7 @@ class ChatsRecientesScreen extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(
                       horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: AppColors.accent.withOpacity(0.12),
+                    color: AppColors.accent.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(estado,

@@ -7,7 +7,9 @@ import '../../config/app_colors.dart';
 //  GESTIÓN DE EQUIPOS MÉDICOS
 // ═══════════════════════════════════════════════════════════════════════
 class GestionEquiposScreen extends StatefulWidget {
-  const GestionEquiposScreen({super.key});
+  /// Filtro con el que abre (p. ej. desde el panel del administrador).
+  final String filtroInicial;
+  const GestionEquiposScreen({super.key, this.filtroInicial = 'Todos'});
 
   @override
   State<GestionEquiposScreen> createState() => _GestionEquiposScreenState();
@@ -16,7 +18,7 @@ class GestionEquiposScreen extends StatefulWidget {
 class _GestionEquiposScreenState extends State<GestionEquiposScreen> {
   final _searchCtrl = TextEditingController();
   String _query  = '';
-  String _filtro = 'Todos';
+  late String _filtro = widget.filtroInicial;
 
   static const _filtros = [
     'Todos', 'Operativo', 'En mantenimiento',

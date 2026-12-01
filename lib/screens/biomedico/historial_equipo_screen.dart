@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../config/app_colors.dart';
+import '../../widgets/mantenimiento_card.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  HISTORIAL DEL EQUIPO
@@ -17,36 +18,34 @@ class HistorialEquipoScreen extends StatelessWidget {
     this.equipoData,
   });
 
-  static final _demoMants = [
-    {
-      'tipo': 'Correctivo',
-      'fechaInicio': '10/06/2026 08:30',
-      'fechaFin': '10/06/2026 11:45',
-      'tecnicoNombre': 'Carlos Quispe',
-      'diagnostico': 'Falla en fuente de alimentación. Capacitor quemado.',
-      'accionesRealizadas': 'Reemplazo de capacitor y prueba de funcionamiento.',
-      'estadoFinal': 'Operativo',
-      'repuestosUsados': [
-        {'nombre': 'Capacitor 470µF 25V', 'cantidad': 2},
-      ],
-      'fotosAntes': <String>[],
-      'fotosDurante': <String>[],
-      'fotosDespues': <String>[],
-    },
-    {
-      'tipo': 'Preventivo',
-      'fechaInicio': '15/03/2026 09:00',
-      'fechaFin': '15/03/2026 10:30',
-      'tecnicoNombre': 'Carlos Quispe',
-      'diagnostico': 'Revisión programada trimestral. Sin anomalías.',
-      'accionesRealizadas': 'Limpieza interna, calibración de sensores, firmware.',
-      'estadoFinal': 'Operativo',
-      'repuestosUsados': <Map<String, dynamic>>[],
-      'fotosAntes': <String>[],
-      'fotosDurante': <String>[],
-      'fotosDespues': <String>[],
-    },
-  ];
+  /// Muestra la lista de equipos registrados y abre el historial del
+  /// equipo elegido. Es el acceso desde el dashboard, que no tiene un
+  /// equipo en contexto.
+  static Future<void> seleccionarYAbrir(BuildContext context) async {
+    final elegido = await showModalBottomSheet<
+        QueryDocumentSnapshot<Map<String, dynamic>>>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => const _SelectorEquipo(),
+    );
+    if (elegido == null || !context.mounted) return;
+    final data = elegido.data();
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HistorialEquipoScreen(
+          equipoId: elegido.id,
+          equipoNombre: (data['nombre'] ?? 'Equipo').toString(),
+          equipoData: data,
+        ),
+      ),
+    );
+  }
+
+  /// Equipos "Otro" (no registrados en inventario) no tienen historial.
+  bool get _sinEquipoRegistrado => equipoId.isEmpty || equipoId == 'OTRO';
 
   @override
   Widget build(BuildContext context) {
@@ -71,25 +70,41 @@ class HistorialEquipoScreen extends StatelessWidget {
         children: [
           if (equipoData != null) _EquipoInfoCard(data: equipoData!),
           Expanded(
-            child: equipoId.isEmpty
-                ? _buildDemoList()
+            child: _sinEquipoRegistrado
+                ? _buildVacio(
+                    Icons.link_off_outlined,
+                    'Este equipo no está registrado en el inventario,\n'
+                    'por lo que no tiene historial de mantenimientos.')
                 : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    // Filtro + orden exigiría un índice compuesto: se
+                    // ordena en el cliente.
                     stream: FirebaseFirestore.instance
                         .collection('mantenimientos')
                         .where('equipoId', isEqualTo: equipoId)
-                        .orderBy('fechaCreacion', descending: true)
                         .snapshots(),
                     builder: (ctx, snap) {
                       if (snap.connectionState == ConnectionState.waiting) {
                         return const Center(child: CircularProgressIndicator());
                       }
-                      final docs = snap.data?.docs ?? [];
-                      if (docs.isEmpty) return _buildDemoList();
+                      final docs = (snap.data?.docs ?? []).toList()
+                        ..sort((a, b) {
+                          final fa = a.data()['horaInicio'], fb = b.data()['horaInicio'];
+                          if (fa is! Timestamp || fb is! Timestamp) return 0;
+                          return fb.compareTo(fa);
+                        });
+                      if (snap.hasError) {
+                        return _buildVacio(Icons.cloud_off_outlined,
+                            'No se pudo cargar el historial.');
+                      }
+                      if (docs.isEmpty) {
+                        return _buildVacio(Icons.history_toggle_off,
+                            'Este equipo aún no tiene\nmantenimientos registrados.');
+                      }
                       return ListView.builder(
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                         itemCount: docs.length,
                         itemBuilder: (_, i) =>
-                            _MantenimientoCard(data: docs[i].data()),
+                            MantenimientoCard(data: docs[i].data()),
                       );
                     },
                   ),
@@ -99,11 +114,128 @@ class HistorialEquipoScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildDemoList() => ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-        itemCount: _demoMants.length,
-        itemBuilder: (_, i) => _MantenimientoCard(data: _demoMants[i]),
+  Widget _buildVacio(IconData icon, String texto) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 64, color: Colors.grey.shade300),
+              const SizedBox(height: 16),
+              Text(texto,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: AppColors.textSecondary, fontSize: 15, height: 1.5)),
+            ],
+          ),
+        ),
       );
+}
+
+// ── Selector de equipo ────────────────────────────────────────────────
+class _SelectorEquipo extends StatefulWidget {
+  const _SelectorEquipo();
+
+  @override
+  State<_SelectorEquipo> createState() => _SelectorEquipoState();
+}
+
+class _SelectorEquipoState extends State<_SelectorEquipo> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.75,
+      child: Column(
+        children: [
+          const SizedBox(height: 12),
+          Container(
+            width: 40, height: 4,
+            decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2)),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Selecciona un equipo',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                      color: AppColors.textPrimary)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              onChanged: (v) => setState(() => _query = v.toLowerCase()),
+              decoration: InputDecoration(
+                hintText: 'Buscar por nombre, serie o área...',
+                prefixIcon: const Icon(Icons.search,
+                    color: AppColors.textSecondary),
+                filled: true,
+                fillColor: AppColors.background,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none),
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              future: FirebaseFirestore.instance.collection('equipos').get(),
+              builder: (ctx, snap) {
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snap.hasError) {
+                  return const Center(
+                      child: Text('No se pudieron cargar los equipos',
+                          style: TextStyle(color: AppColors.textSecondary)));
+                }
+                final docs = (snap.data?.docs ?? []).where((d) {
+                  if (_query.isEmpty) return true;
+                  final e = d.data();
+                  return [e['nombre'], e['serie'], e['area']]
+                      .any((v) => (v ?? '').toString().toLowerCase().contains(_query));
+                }).toList()
+                  ..sort((a, b) => (a.data()['nombre'] ?? '')
+                      .toString()
+                      .compareTo((b.data()['nombre'] ?? '').toString()));
+
+                if (docs.isEmpty) {
+                  return const Center(
+                      child: Text('No hay equipos que coincidan',
+                          style: TextStyle(color: AppColors.textSecondary)));
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                  itemCount: docs.length,
+                  itemBuilder: (_, i) {
+                    final e = docs[i].data();
+                    return ListTile(
+                      leading: const Icon(Icons.medical_services_outlined,
+                          color: AppColors.primary),
+                      title: Text((e['nombre'] ?? 'Equipo').toString()),
+                      subtitle: Text(
+                          '${e['area'] ?? '—'} · Serie ${e['serie'] ?? '—'}',
+                          style: const TextStyle(fontSize: 12)),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.pop(context, docs[i]),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ── Info del equipo ───────────────────────────────────────────────────
@@ -130,7 +262,7 @@ class _EquipoInfoCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.05),
+              color: Colors.black.withValues(alpha: 0.05),
               blurRadius: 6,
               offset: const Offset(0, 2))
         ],
@@ -141,7 +273,7 @@ class _EquipoInfoCard extends StatelessWidget {
             width: 48,
             height: 48,
             decoration: BoxDecoration(
-              color: AppColors.primary.withOpacity(0.1),
+              color: AppColors.primary.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Icon(Icons.medical_services_outlined,
@@ -171,7 +303,7 @@ class _EquipoInfoCard extends StatelessWidget {
             padding:
                 const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: estadoColor.withOpacity(0.1),
+              color: estadoColor.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(estado,
@@ -184,233 +316,4 @@ class _EquipoInfoCard extends StatelessWidget {
       ),
     );
   }
-}
-
-// ── Tarjeta de mantenimiento ──────────────────────────────────────────
-class _MantenimientoCard extends StatefulWidget {
-  final Map<String, dynamic> data;
-  const _MantenimientoCard({required this.data});
-
-  @override
-  State<_MantenimientoCard> createState() => _MantenimientoCardState();
-}
-
-class _MantenimientoCardState extends State<_MantenimientoCard> {
-  bool _expandido = false;
-
-  Color get _tipoColor => widget.data['tipo'] == 'Preventivo'
-      ? AppColors.accent
-      : AppColors.pending;
-
-  @override
-  Widget build(BuildContext context) {
-    final d         = widget.data;
-    final tipo      = d['tipo']              ?? 'Correctivo';
-    final fechaIni  = d['fechaInicio']       ?? '—';
-    final tecnico   = d['tecnicoNombre']     ?? '—';
-    final estadoFin = d['estadoFinal']       ?? '—';
-    final diagnostico = d['diagnostico']     ?? '';
-    final acciones  = d['accionesRealizadas'] ?? '';
-    final repuestos = (d['repuestosUsados'] as List<dynamic>?) ?? [];
-    final fotosAntes   = (d['fotosAntes']   as List<dynamic>?) ?? [];
-    final fotosDurante = (d['fotosDurante'] as List<dynamic>?) ?? [];
-    final fotosDespues = (d['fotosDespues'] as List<dynamic>?) ?? [];
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.05),
-              blurRadius: 8,
-              offset: const Offset(0, 2))
-        ],
-      ),
-      child: Column(
-        children: [
-          InkWell(
-            onTap: () => setState(() => _expandido = !_expandido),
-            borderRadius: BorderRadius.circular(16),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: _tipoColor.withOpacity(0.12),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(tipo,
-                        style: TextStyle(
-                            color: _tipoColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(fechaIni,
-                            style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textPrimary,
-                                fontWeight: FontWeight.w600)),
-                        Text('Técnico: $tecnico',
-                            style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary)),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: estadoFin == 'Operativo'
-                          ? AppColors.resolved.withOpacity(0.1)
-                          : AppColors.error.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(estadoFin,
-                        style: TextStyle(
-                            color: estadoFin == 'Operativo'
-                                ? AppColors.resolved
-                                : AppColors.error,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    _expandido ? Icons.expand_less : Icons.expand_more,
-                    color: AppColors.textSecondary,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          if (_expandido) ...[
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (diagnostico.isNotEmpty) ...[
-                    const _SubTitulo('Diagnóstico'),
-                    const SizedBox(height: 4),
-                    Text(diagnostico,
-                        style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 13,
-                            height: 1.4)),
-                    const SizedBox(height: 12),
-                  ],
-                  if (acciones.isNotEmpty) ...[
-                    const _SubTitulo('Acciones realizadas'),
-                    const SizedBox(height: 4),
-                    Text(acciones,
-                        style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 13,
-                            height: 1.4)),
-                    const SizedBox(height: 12),
-                  ],
-                  if (repuestos.isNotEmpty) ...[
-                    const _SubTitulo('Repuestos utilizados'),
-                    const SizedBox(height: 6),
-                    ...repuestos.map((r) {
-                      final rep = r as Map<String, dynamic>;
-                      return Row(
-                        children: [
-                          const Icon(Icons.circle,
-                              size: 6, color: AppColors.textSecondary),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(rep['nombre'] ?? '',
-                                style: const TextStyle(
-                                    color: AppColors.textPrimary,
-                                    fontSize: 13)),
-                          ),
-                          Text('x${rep['cantidad'] ?? 1}',
-                              style: const TextStyle(
-                                  color: AppColors.textSecondary,
-                                  fontSize: 12)),
-                        ],
-                      );
-                    }),
-                    const SizedBox(height: 12),
-                  ],
-                  if (fotosAntes.isNotEmpty)
-                    _FotosRow(titulo: 'Antes', urls: fotosAntes),
-                  if (fotosDurante.isNotEmpty)
-                    _FotosRow(titulo: 'Durante', urls: fotosDurante),
-                  if (fotosDespues.isNotEmpty)
-                    _FotosRow(titulo: 'Después', urls: fotosDespues),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _SubTitulo extends StatelessWidget {
-  final String text;
-  const _SubTitulo(this.text);
-  @override
-  Widget build(BuildContext context) => Text(text,
-      style: const TextStyle(
-          fontWeight: FontWeight.bold,
-          fontSize: 13,
-          color: AppColors.textSecondary));
-}
-
-class _FotosRow extends StatelessWidget {
-  final String titulo;
-  final List<dynamic> urls;
-  const _FotosRow({required this.titulo, required this.urls});
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _SubTitulo('Fotos — $titulo'),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 80,
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              itemCount: urls.length,
-              itemBuilder: (_, i) => Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.network(
-                    urls[i] as String,
-                    width: 80,
-                    height: 80,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
-                      width: 80,
-                      height: 80,
-                      color: AppColors.divider,
-                      child: const Icon(Icons.broken_image_outlined,
-                          color: AppColors.textSecondary),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-      );
 }

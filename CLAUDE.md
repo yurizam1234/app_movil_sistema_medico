@@ -7,71 +7,68 @@ Sistema de Gestión de Equipos Médicos. App Flutter multiplataforma con Firebas
 - **Firebase Auth** ^5.6.2 — autenticación por email/password
 - **Cloud Firestore** ^5.6.11 — base de datos
 - **firebase_core** ^3.15.2
+- **firebase_storage** ^12.4.6 — fotos de incidencias, mantenimientos y chats
+- **image_picker**, **mobile_scanner**, **qr_flutter** — fotos y códigos QR de equipos
 
 ## Estructura del proyecto
 
 ```
 lib/
-├── main.dart                  # Entry point — Firebase.initializeApp + MaterialApp
+├── main.dart                  # Entry point — Firebase.initializeApp + MaterialApp (initialRoute: splash)
 ├── firebase_options.dart      # Generado por FlutterFire CLI
 ├── config/
 │   ├── routes.dart            # AppRoutes — todas las rutas nombradas
+│   ├── roles.dart             # Roles — constantes, normalización y dashboard por rol
 │   ├── app_theme.dart         # AppTheme.lightTheme
 │   ├── colors.dart / app_colors.dart
 │   └── theme.dart
-├── models/
-│   ├── user.dart              # User (uid, email, displayName, role/cargo)
-│   ├── equipo.dart            # Equipo con fromJson/toJson
-│   ├── orden_servicio.dart
-│   ├── evento.dart
-│   └── area.dart
+├── models/                    # user, user_model, equipo, incidencia, mantenimiento,
+│                              #   repuesto, orden_servicio, evento, area
 ├── screens/
-│   ├── login/                 # LoginScreen — FirebaseAuth signIn
-│   ├── home/                  # HomeScreen — menú general
-│   ├── development/           # DevelopmentScreen — menú dev para pruebas
-│   ├── biomedico/             # Dashboard + Asignaciones, Historial, Reportes,
-│   │                          #   Notificaciones, OrdenesTrabajo, Mantenimiento,
-│   │                          #   InventarioRepuestos, DetalleRepuesto, DetalleOrden
-│   ├── enfermera/             # Dashboard + RegistrarIncidencia, Solicitudes,
-│   │                          #   DetalleSolicitud, ChatBot, Historial, Perfil
-│   ├── gerente/               # DashboardGerente
-│   ├── inventario/            # InventarioScreen, EquipoDetalle, EditarEquipo
-│   ├── ordenes/               # OrdenesScreen, OrdenDetalle, OrdenesEquipo
-│   ├── incidencias/           # RegistrarIncidencia, MisSolicitudes, DetalleSolicitud
-│   ├── agenda/                # AgendaScreen, NuevoEvento
-│   └── recorrido/             # RecorridoDiario
-└── widgets/
-    ├── custom_textfield.dart
-    ├── custom_button.dart
-    ├── info_card.dart
-    ├── status_chip.dart
-    ├── photo_gallery.dart
-    └── action_button.dart
+│   ├── splash/                # SplashScreen — revisa sesión y enruta por rol
+│   ├── login/                 # LoginScreen, RegisterScreen (registro público = enfermera)
+│   ├── admin/                 # Dashboard + Gestión de usuarios/hospitales/áreas/equipos,
+│   │                          #   Reportes, Notificaciones
+│   ├── biomedico/             # Dashboard + Solicitudes, Asignaciones, DetalleOrden,
+│   │                          #   RegistroMantenimiento, HistorialEquipo, Repuestos,
+│   │                          #   Reportes, Notificaciones, Chats, ChatBot, Perfil
+│   ├── enfermera/             # Dashboard + RegistrarIncidencia, Solicitudes (Firestore),
+│   │                          #   DetalleSolicitud, Scan, ChatBot, Historial, Perfil
+│   ├── gerente/               # Dashboard + EquiposCriticos, PersonalTecnico
+│   ├── development/           # DevelopmentScreen — menú dev (solo builds no release)
+│   ├── home/ inventario/ ordenes/ incidencias/ agenda/ recorrido/   # módulos globales
+└── widgets/                   # custom_textfield, custom_button, info_card, status_chip,
+                               #   photo_gallery, action_button
 ```
 
 ## Roles de usuario
-| Rol | Dashboard | Ruta |
+| Rol (`usuarios/{uid}.rol`) | Dashboard | Ruta |
 |-----|-----------|------|
-| Biomédico | DashboardBiomedicoScreen | navega directo post-login |
-| Enfermera | DashboardEnfermeraScreen | `/dashboard-enfermera` |
-| Gerente | DashboardGerenteScreen | `/dashboard-gerente` |
+| `administrador` | DashboardAdminScreen | `/dashboard-admin` |
+| `biomedico` | DashboardBiomedicoScreen | `/dashboard-biomedico` |
+| `enfermera` | DashboardEnfermeraScreen | `/dashboard-enfermera` |
+| `gerente` | DashboardGerenteScreen | `/dashboard-gerente` |
 
-> **Actualmente** el login redirige siempre a `DashboardBiomedicoScreen` (hardcodeado). La lógica de roles por Firestore está pendiente.
+- Login y splash leen `usuarios/{uid}` y enrutan con `Roles.dashboardRoute`. Solo se usa el campo `rol`; `cargo` es texto libre y **no** otorga permisos.
+- Sin perfil o con `estado: 'inactivo'` → se cierra la sesión.
+- El registro público siempre crea `rol: 'enfermera'`. Los demás roles los asigna un administrador en `GestionUsuariosScreen`, que crea la cuenta de Auth (instancia secundaria de Firebase) y guarda el perfil con el UID como ID.
+- Los permisos reales los imponen `firestore.rules` y `storage.rules` (versionados, `firebase deploy --only firestore:rules,storage`). Si agregas una colección o una escritura nueva, actualiza las reglas.
 
 ## Rutas nombradas (AppRoutes)
 ```dart
+'/splash'              → SplashScreen          ← initialRoute
 '/'                    → LoginScreen
-'/home'               → HomeScreen
-'/inventario'         → InventarioScreen
-'/ordenes'            → OrdenesScreen
-'/recorrido'          → RecorridoDiarioScreen
-'/agenda'             → AgendaScreen
-'/incidencia'         → RegistrarIncidenciaScreen
-'/solicitudes'        → MisSolicitudesScreen
-'/dashboard-enfermera'→ DashboardEnfermeraScreen
-'/dashboard-gerente'  → DashboardGerenteScreen
-'/development'        → DevelopmentScreen  ← initialRoute actual
+'/register'            → RegisterScreen
+'/dashboard-*'         → un dashboard por rol (admin, biomedico, enfermera, gerente)
+'/admin/*'             → usuarios, hospitales, areas, equipos, reportes, notificaciones
+'/enfermera/*'         → chatbot, registrar, solicitudes, perfil, scan
+'/biomedico/*'         → solicitudes, mis-asignaciones, inventario, reportes,
+                         notificaciones, chat, chatbot, perfil
+'/home', '/inventario', '/ordenes', '/recorrido', '/agenda', '/incidencia', '/solicitudes'
+'/development'         → DevelopmentScreen (solo si !kReleaseMode)
 ```
+
+Pantallas que necesitan una incidencia o equipo concreto (`RegistroMantenimientoScreen`, `HistorialEquipoScreen`) **no** tienen ruta nombrada: se abren con `MaterialPageRoute` desde `DetalleOrdenScreen`, o con `HistorialEquipoScreen.seleccionarYAbrir(context)` cuando no hay equipo en contexto.
 
 ## Assets
 ```
@@ -113,8 +110,14 @@ flutter build apk                  # compilar Android
 flutterfire configure              # reconfigurar Firebase
 ```
 
+## Pruebas
+```bash
+flutter test      # test/roles_test.dart, incidencia_test.dart, screens_test.dart
+flutter analyze
+```
+Las pruebas no inicializan Firebase: prueba lógica pura (`Roles`, `Incidencia.fromMap`) o pantallas que no usan Firebase al construirse.
+
 ## Pendientes conocidos
-- Lógica de roles: leer `cargo` del usuario en Firestore y redirigir al dashboard correcto
-- `DashboardEnfermeraScreen`: rutas `/registrarIncidencia`, `/chatbot` no están en `AppRoutes`
-- `DevelopmentScreen`: solo muestra el módulo Enfermera; faltan Biomédico y Gerente
-- Datos hardcodeados en dashboards (nombre, estadísticas) — conectar a Firestore
+- Eliminar un usuario desde Gestión de Usuarios borra solo su perfil; la cuenta de Firebase Auth se elimina desde la consola (o con una Cloud Function con Admin SDK).
+- Varios dashboards y reportes aún tienen datos de respaldo hardcodeados cuando Firestore falla (p. ej. `ReportesAdminScreen`, `ReportesScreen`).
+- `lib/screens/incidencias/` y `lib/screens/enfermera/` duplican registro/solicitudes; el flujo real de enfermería es el de `enfermera/`.

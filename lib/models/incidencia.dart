@@ -78,32 +78,47 @@ class Incidencia {
   bool get tieneTecnico => tecnicoId != null && tecnicoId!.isNotEmpty;
 
   // ── Firestore ──────────────────────────────────────────────────────────
-  factory Incidencia.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final j = doc.data()!;
+  // Acepta tanto los nombres de este modelo como los que escribe
+  // RegistrarIncidenciaEnfermeraScreen (enfermeraId, tipo, fotos, equipo{...}).
+  factory Incidencia.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) =>
+      Incidencia.fromMap(doc.id, doc.data()!);
+
+  factory Incidencia.fromMap(String id, Map<String, dynamic> j) {
+    final equipo = Map<String, dynamic>.from(j['equipo'] as Map? ?? {});
+    String str(String key, [String? alt, String? equipoKey]) =>
+        (j[key] ?? (alt != null ? j[alt] : null) ??
+                (equipoKey != null ? equipo[equipoKey] : null) ??
+                '')
+            .toString();
+    final fecha = j['fechaCreacion'];
+
     return Incidencia(
-      id: doc.id,
-      equipoId: j['equipoId'] ?? '',
-      equipoNombre: j['equipoNombre'] ?? '',
-      equipoMarca: j['equipoMarca'] ?? '',
-      equipoModelo: j['equipoModelo'] ?? '',
-      equipoSerie: j['equipoSerie'] ?? '',
-      equipoCodigoQR: j['equipoCodigoQR'] ?? '',
-      area: j['area'] ?? '',
-      tipoIncidencia: j['tipoIncidencia'] ?? '',
-      descripcion: j['descripcion'] ?? '',
+      id: id,
+      equipoId: str('equipoId', null, 'id'),
+      equipoNombre: str('equipoNombre', null, 'nombre'),
+      equipoMarca: str('equipoMarca', null, 'marca'),
+      equipoModelo: str('equipoModelo', null, 'modelo'),
+      equipoSerie: str('equipoSerie', null, 'serie'),
+      equipoCodigoQR: str('equipoCodigoQR', null, 'codigoQR'),
+      area: str('area', 'equipoArea', 'area'),
+      tipoIncidencia: str('tipoIncidencia', 'tipo'),
+      descripcion: str('descripcion'),
       estado: j['estado'] ?? 'Pendiente',
       tecnicoId: j['tecnicoId'],
       tecnicoNombre: j['tecnicoNombre'],
-      solicitanteId: j['solicitanteId'] ?? '',
-      solicitanteNombre: j['solicitanteNombre'] ?? '',
-      fechaCreacion: j['fechaCreacion'] != null
-          ? (j['fechaCreacion'] as Timestamp).toDate()
-          : DateTime.now(),
-      fotografias: List<String>.from(j['fotografias'] ?? []),
+      solicitanteId: str('solicitanteId', 'enfermeraId'),
+      solicitanteNombre: str('solicitanteNombre', 'enfermeraNombre'),
+      fechaCreacion: fecha is Timestamp ? fecha.toDate() : DateTime.now(),
+      fotografias: List<String>.from(j['fotografias'] ?? j['fotos'] ?? []),
       historial: (j['historial'] as List<dynamic>? ?? [])
-          .map((h) => HistorialItem.fromJson(h as Map<String, dynamic>))
+          .map((h) => HistorialItem.fromJson(Map<String, dynamic>.from(h as Map)))
           .toList(),
-      comentarios: List<String>.from(j['comentarios'] ?? []),
+      // DetalleOrdenScreen guarda cada comentario como mapa
+      // {texto, autor, timestamp}; los antiguos eran texto plano.
+      comentarios: (j['comentarios'] as List<dynamic>? ?? [])
+          .map((c) => c is Map ? (c['texto'] ?? '').toString() : c.toString())
+          .where((c) => c.isNotEmpty)
+          .toList(),
     );
   }
 
@@ -127,151 +142,4 @@ class Incidencia {
         'historial': historial.map((h) => h.toJson()).toList(),
         'comentarios': comentarios,
       };
-}
-
-// ── Datos de demo (reemplazar con Firestore en producción) ────────────────
-class IncidenciaDemo {
-  static List<Incidencia> get lista => [
-        Incidencia(
-          id: 'INC-001',
-          equipoId: 'eq001',
-          equipoNombre: 'Ventilador Mecánico Drager Evita 4',
-          equipoMarca: 'Drager',
-          equipoModelo: 'Evita 4',
-          equipoSerie: 'SN-20241',
-          equipoCodigoQR: 'QR-EQ001',
-          area: 'UCI — Unidad de Cuidados Intensivos',
-          tipoIncidencia: 'Avería',
-          descripcion:
-              'El ventilador presenta alarmas intermitentes y ruido anormal durante el ciclo de exhalación.',
-          estado: 'En Proceso',
-          tecnicoId: 'tec001',
-          tecnicoNombre: 'Ing. Carlos Rojas',
-          solicitanteId: 'enf001',
-          solicitanteNombre: 'Enf. María García',
-          fechaCreacion: DateTime.now().subtract(const Duration(days: 2)),
-          historial: [
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 2)),
-              descripcion: 'Incidencia registrada',
-              estado: 'Pendiente',
-              autor: 'Enf. María García',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 1)),
-              descripcion: 'Asignado a técnico biomédico',
-              estado: 'Asignada',
-              autor: 'Sistema',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(hours: 3)),
-              descripcion: 'Técnico inició diagnóstico en sitio',
-              estado: 'En Proceso',
-              autor: 'Ing. Carlos Rojas',
-            ),
-          ],
-        ),
-        Incidencia(
-          id: 'INC-002',
-          equipoId: 'eq002',
-          equipoNombre: 'Monitor Multiparamétrico Mindray',
-          equipoMarca: 'Mindray',
-          equipoModelo: 'MEC-1200',
-          equipoSerie: 'SN-30582',
-          equipoCodigoQR: 'QR-EQ002',
-          area: 'Urgencias',
-          tipoIncidencia: 'Mal funcionamiento',
-          descripcion:
-              'La pantalla de SpO2 muestra valores erráticos y la alarma audible no responde.',
-          estado: 'Pendiente',
-          solicitanteId: 'enf001',
-          solicitanteNombre: 'Enf. María García',
-          fechaCreacion: DateTime.now().subtract(const Duration(hours: 5)),
-          historial: [
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(hours: 5)),
-              descripcion: 'Incidencia registrada',
-              estado: 'Pendiente',
-              autor: 'Enf. María García',
-            ),
-          ],
-        ),
-        Incidencia(
-          id: 'INC-003',
-          equipoId: 'eq003',
-          equipoNombre: 'Electrocardiógrafo EDAN SE-1201',
-          equipoMarca: 'EDAN',
-          equipoModelo: 'SE-1201',
-          equipoSerie: 'SN-41209',
-          equipoCodigoQR: 'QR-EQ003',
-          area: 'Cardiología',
-          tipoIncidencia: 'Calibración',
-          descripcion: 'Requiere calibración periódica de electrodos.',
-          estado: 'Asignada',
-          tecnicoId: 'tec002',
-          tecnicoNombre: 'Ing. Luis Mendoza',
-          solicitanteId: 'enf001',
-          solicitanteNombre: 'Enf. María García',
-          fechaCreacion: DateTime.now().subtract(const Duration(days: 3)),
-          historial: [
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 3)),
-              descripcion: 'Incidencia registrada',
-              estado: 'Pendiente',
-              autor: 'Enf. María García',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 2)),
-              descripcion: 'Asignado a Ing. Luis Mendoza',
-              estado: 'Asignada',
-              autor: 'Sistema',
-            ),
-          ],
-        ),
-        Incidencia(
-          id: 'INC-004',
-          equipoId: 'eq004',
-          equipoNombre: 'Bomba de Infusión Baxter AS50',
-          equipoMarca: 'Baxter',
-          equipoModelo: 'AS50',
-          equipoSerie: 'SN-55318',
-          equipoCodigoQR: 'QR-EQ004',
-          area: 'Pediatría',
-          tipoIncidencia: 'Mantenimiento preventivo',
-          descripcion:
-              'Mantenimiento preventivo semestral según protocolo institucional.',
-          estado: 'Resuelta',
-          tecnicoId: 'tec001',
-          tecnicoNombre: 'Ing. Carlos Rojas',
-          solicitanteId: 'enf001',
-          solicitanteNombre: 'Enf. María García',
-          fechaCreacion: DateTime.now().subtract(const Duration(days: 7)),
-          historial: [
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 7)),
-              descripcion: 'Incidencia registrada',
-              estado: 'Pendiente',
-              autor: 'Enf. María García',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 6)),
-              descripcion: 'Asignado a Ing. Carlos Rojas',
-              estado: 'Asignada',
-              autor: 'Sistema',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 5)),
-              descripcion: 'Mantenimiento preventivo ejecutado',
-              estado: 'En Proceso',
-              autor: 'Ing. Carlos Rojas',
-            ),
-            HistorialItem(
-              fecha: DateTime.now().subtract(const Duration(days: 4)),
-              descripcion: 'Equipo verificado y operativo',
-              estado: 'Resuelta',
-              autor: 'Ing. Carlos Rojas',
-            ),
-          ],
-        ),
-      ];
 }

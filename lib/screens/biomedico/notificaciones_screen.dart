@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../config/app_colors.dart';
+import '../../services/abrir_aviso.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  NOTIFICACIONES
@@ -16,44 +17,6 @@ class NotificacionesScreen extends StatefulWidget {
 class _NotificacionesScreenState extends State<NotificacionesScreen> {
   final _uid = FirebaseAuth.instance.currentUser?.uid ?? '';
 
-  static const _demo = [
-    {
-      'titulo': 'Nueva incidencia asignada',
-      'cuerpo': 'Monitor Cardíaco XR-200 — UCI, requiere atención.',
-      'tipo': 'asignacion',
-      'leido': false,
-      'horaTexto': 'Hace 5 min',
-    },
-    {
-      'titulo': 'Mensaje de Enfermería',
-      'cuerpo': 'La enfermera García pregunta sobre el estado del ventilador.',
-      'tipo': 'mensaje',
-      'leido': false,
-      'horaTexto': 'Hace 20 min',
-    },
-    {
-      'titulo': 'Mantenimiento preventivo',
-      'cuerpo': 'Desfibrilador DEF-003 programa mantenimiento para mañana.',
-      'tipo': 'mantenimiento',
-      'leido': true,
-      'horaTexto': 'Ayer 14:30',
-    },
-    {
-      'titulo': 'Solicitud aceptada',
-      'cuerpo': 'Has aceptado la solicitud #INC-0047 correctamente.',
-      'tipo': 'sistema',
-      'leido': true,
-      'horaTexto': 'Ayer 10:15',
-    },
-    {
-      'titulo': 'Equipo reparado',
-      'cuerpo': 'Bomba de Infusión BIF-012 marcada como Operativa.',
-      'tipo': 'estado',
-      'leido': true,
-      'horaTexto': '12/06/2026',
-    },
-  ];
-
   Future<void> _marcarTodosLeidos() async {
     if (_uid.isEmpty) return;
     final snap = await FirebaseFirestore.instance
@@ -67,14 +30,23 @@ class _NotificacionesScreenState extends State<NotificacionesScreen> {
     }
   }
 
-  Future<void> _marcarLeido(String docId) async {
-    if (_uid.isEmpty) return;
-    await FirebaseFirestore.instance
-        .collection('notificaciones')
-        .doc(_uid)
-        .collection('items')
-        .doc(docId)
-        .update({'leido': true});
+  /// Mensajes → abre el chat; demás avisos → abre la solicitud.
+  Future<void> _abrir(String docId, Map<String, dynamic> aviso) async {
+    try {
+      await AbrirAviso.abrir(
+        Navigator.of(context),
+        incidenciaId: aviso['incidenciaId'] as String?,
+        tipo: aviso['tipo'] as String?,
+        avisoId: aviso['leido'] == true ? null : docId,
+        instalacionId: aviso['instalacionId'] as String?,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('No se pudo abrir el aviso'),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
   }
 
   @override
@@ -97,7 +69,7 @@ class _NotificacionesScreenState extends State<NotificacionesScreen> {
         ],
       ),
       body: _uid.isEmpty
-          ? _buildDemoList()
+          ? _buildMensaje(Icons.lock_outline, 'Inicia sesión para ver tus notificaciones')
           : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: FirebaseFirestore.instance
                   .collection('notificaciones')
@@ -110,8 +82,15 @@ class _NotificacionesScreenState extends State<NotificacionesScreen> {
                 if (snap.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
+                if (snap.hasError) {
+                  return _buildMensaje(Icons.cloud_off_rounded,
+                      'No se pudieron cargar las notificaciones');
+                }
                 final docs = snap.data?.docs ?? [];
-                if (docs.isEmpty) return _buildDemoList();
+                if (docs.isEmpty) {
+                  return _buildMensaje(Icons.notifications_none_rounded,
+                      'No tienes notificaciones');
+                }
 
                 return ListView.builder(
                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -127,7 +106,7 @@ class _NotificacionesScreenState extends State<NotificacionesScreen> {
                       tipo:      data['tipo']    ?? 'sistema',
                       leido:     leido,
                       horaTexto: hora,
-                      onTap: leido ? null : () => _marcarLeido(docs[i].id),
+                      onTap: () => _abrir(docs[i].id, data),
                     );
                   },
                 );
@@ -136,19 +115,17 @@ class _NotificacionesScreenState extends State<NotificacionesScreen> {
     );
   }
 
-  Widget _buildDemoList() => ListView.builder(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        itemCount: _demo.length,
-        itemBuilder: (_, i) {
-          final n = _demo[i];
-          return _NotifTile(
-            titulo:    n['titulo'] as String,
-            cuerpo:    n['cuerpo'] as String,
-            tipo:      n['tipo']   as String,
-            leido:     n['leido']  as bool,
-            horaTexto: n['horaTexto'] as String,
-          );
-        },
+  Widget _buildMensaje(IconData icon, String texto) => Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 72, color: Colors.grey.shade300),
+            const SizedBox(height: 16),
+            Text(texto,
+                style: const TextStyle(
+                    color: AppColors.textSecondary, fontSize: 15)),
+          ],
+        ),
       );
 
   String _formatFecha(DateTime d) {
@@ -179,6 +156,10 @@ class _NotifTile extends StatelessWidget {
     switch (tipo) {
       case 'asignacion':    return Icons.assignment_turned_in_outlined;
       case 'mensaje':       return Icons.chat_bubble_outline;
+      case 'observacion':   return Icons.comment_outlined;
+      case 'instalacion':   return Icons.home_repair_service_outlined;
+      case 'incidencia':    return Icons.report_outlined;
+      case 'critico':       return Icons.warning_amber_rounded;
       case 'mantenimiento': return Icons.build_outlined;
       case 'estado':        return Icons.check_circle_outline;
       default:              return Icons.notifications_outlined;
@@ -189,6 +170,10 @@ class _NotifTile extends StatelessWidget {
     switch (tipo) {
       case 'asignacion':    return AppColors.primary;
       case 'mensaje':       return AppColors.accent;
+      case 'observacion':   return AppColors.assigned;
+      case 'instalacion':   return AppColors.inProcess;
+      case 'incidencia':    return AppColors.pending;
+      case 'critico':       return AppColors.error;
       case 'mantenimiento': return AppColors.pending;
       case 'estado':        return AppColors.resolved;
       default:              return AppColors.textSecondary;
@@ -203,7 +188,7 @@ class _NotifTile extends StatelessWidget {
           decoration: BoxDecoration(
             color: leido
                 ? Colors.transparent
-                : AppColors.primary.withOpacity(0.04),
+                : AppColors.primary.withValues(alpha: 0.04),
             border: Border(
               bottom: BorderSide(color: AppColors.divider, width: 0.5),
               left: BorderSide(
@@ -218,7 +203,7 @@ class _NotifTile extends StatelessWidget {
                 width: 42,
                 height: 42,
                 decoration: BoxDecoration(
-                  color: _color.withOpacity(0.12),
+                  color: _color.withValues(alpha: 0.12),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(_icon, color: _color, size: 20),

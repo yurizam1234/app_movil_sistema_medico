@@ -3,9 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import '../../config/app_colors.dart';
+import '../../config/firebase_errors.dart';
+import '../../config/roles.dart';
 import '../../models/incidencia.dart';
+import '../../services/borrador_incidencia.dart';
+import '../../services/foto_service.dart';
+import '../../widgets/camara_screen.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  REGISTRAR INCIDENCIA — MÓDULO ENFERMERA
@@ -26,6 +30,9 @@ class _RegistrarIncidenciaEnfermeraScreenState
   // ── Equipo seleccionado ─────────────────────────────────────────────
   Map<String, dynamic>? _equipoSeleccionado;
   bool _usarOtroEquipo = false;
+
+  /// Equipo leído con el escáner QR (null si se entró sin escanear).
+  Map<String, dynamic>? _equipoEscaneado;
 
   // Campos de "Otro equipo"
   final _otroNombreCtrl    = TextEditingController();
@@ -66,17 +73,141 @@ class _RegistrarIncidenciaEnfermeraScreenState
         ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
     if (args != null && !_argsLoaded) {
       _argsLoaded = true;
-      if (args['usarOtroEquipo'] == true) {
+      if (args['restaurarBorrador'] == true) {
+        _restaurarBorrador();
+        return;
+      }
+      final escaneado = args['equipoPreseleccionado'];
+      if (escaneado is Map) {
+        // Equipo verificado por QR: ya no se piden sus datos.
+        final eq = Map<String, dynamic>.from(escaneado);
+        setState(() {
+          _equipoEscaneado    = eq;
+          _equipoSeleccionado = eq;
+          _usarOtroEquipo     = false;
+        });
+      } else if (args['usarOtroEquipo'] == true) {
+        // Equipo escaneado que no está en el sistema: se adelanta el nombre
+        // leído del QR (si lo hay) y se llenan los demás datos.
+        final sugerido = (args['nombreSugerido'] ?? '').toString();
+        if (sugerido.isNotEmpty) _otroNombreCtrl.text = sugerido;
+        // Si el QR traía la ficha del equipo, se autocompleta el resto.
+        final datos = args['datosQr'];
+        if (datos is Map) {
+          void llenar(TextEditingController c, String k) {
+            final v = (datos[k] ?? '').toString().trim();
+            if (v.isNotEmpty) c.text = v;
+          }
+          llenar(_otroNombreCtrl,    'nombre');
+          llenar(_otroCategoriaCtrl, 'categoria');
+          llenar(_otroMarcaCtrl,     'marca');
+          llenar(_otroModeloCtrl,    'modelo');
+          llenar(_otroSerieCtrl,     'serie');
+          llenar(_otroAreaCtrl,      'area');
+          llenar(_otroObsCtrl,       'observaciones');
+        }
         setState(() => _usarOtroEquipo = true);
-      } else if (args['equipoPreseleccionado'] != null) {
-        setState(() =>
-            _equipoSeleccionado = args['equipoPreseleccionado'] as Map<String, dynamic>);
       }
     }
   }
 
+  // ── Borrador (por si Android cierra la app al abrir la cámara) ──────
+  Map<String, dynamic> _datosBorrador() => {
+        'equipoEscaneado':    _equipoEscaneado,
+        'equipoSeleccionado': identical(_equipoSeleccionado, _equipoEscaneado)
+            ? null
+            : _equipoSeleccionado,
+        'usarOtroEquipo':     _usarOtroEquipo,
+        'otroNombre':         _otroNombreCtrl.text,
+        'otroCategoria':      _otroCategoriaCtrl.text,
+        'otroMarca':          _otroMarcaCtrl.text,
+        'otroModelo':         _otroModeloCtrl.text,
+        'otroSerie':          _otroSerieCtrl.text,
+        'otroArea':           _otroAreaCtrl.text,
+        'otroObs':            _otroObsCtrl.text,
+        'tipo':               _tipoSeleccionado,
+        'otroTipo':           _otroTipoCtrl.text,
+        'descripcion':        _descCtrl.text,
+        'fotos':              _fotos.map((f) => f.path).toList(),
+      };
+
+  Future<void> _guardarBorrador() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) await BorradorIncidencia.guardar(uid, _datosBorrador());
+  }
+
+  /// Reabre el formulario tal como estaba antes de que Android cerrara la
+  /// app, y recupera la foto que se tomó en ese momento.
+  Future<void> _restaurarBorrador() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final b = uid == null ? null : await BorradorIncidencia.leer(uid);
+    await BorradorIncidencia.borrar();
+
+    // Foto tomada mientras la app estaba cerrada (solo Android).
+    final recuperadas = <File>[];
+    if (Platform.isAndroid) {
+      try {
+        final lost = await _picker.retrieveLostData();
+        for (final x in lost.files ?? const <XFile>[]) {
+          recuperadas.add(File(x.path));
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted || b == null) return;
+    Map<String, dynamic>? mapa(dynamic v) =>
+        v is Map ? Map<String, dynamic>.from(v) : null;
+    String txt(String k) => (b[k] ?? '').toString();
+
+    setState(() {
+      _equipoEscaneado    = mapa(b['equipoEscaneado']);
+      _equipoSeleccionado = mapa(b['equipoSeleccionado']) ?? _equipoEscaneado;
+      _usarOtroEquipo     = b['usarOtroEquipo'] == true;
+      if (_usarOtroEquipo) _equipoSeleccionado = null;
+      _otroNombreCtrl.text    = txt('otroNombre');
+      _otroCategoriaCtrl.text = txt('otroCategoria');
+      _otroMarcaCtrl.text     = txt('otroMarca');
+      _otroModeloCtrl.text    = txt('otroModelo');
+      _otroSerieCtrl.text     = txt('otroSerie');
+      _otroAreaCtrl.text      = txt('otroArea');
+      _otroObsCtrl.text       = txt('otroObs');
+      _tipoSeleccionado       = b['tipo'] as String?;
+      _otroTipoCtrl.text      = txt('otroTipo');
+      _descCtrl.text          = txt('descripcion');
+      _fotos
+        ..clear()
+        ..addAll([
+          for (final p in (b['fotos'] as List? ?? const []))
+            if (File('$p').existsSync()) File('$p'),
+        ]);
+      for (final f in recuperadas) {
+        if (_fotos.length < _maxFotos) _fotos.add(f);
+      }
+    });
+  }
+
+  /// Pasa a "Otro equipo". Si había un equipo escaneado, sus datos se
+  /// copian al formulario para que solo se corrija lo que esté mal.
+  void _activarOtroEquipo() {
+    final eq = _equipoEscaneado;
+    if (eq != null && _otroNombreCtrl.text.trim().isEmpty) {
+      String v(String k) => (eq[k] ?? '').toString();
+      _otroNombreCtrl.text    = v('nombre');
+      _otroCategoriaCtrl.text = v('categoria');
+      _otroMarcaCtrl.text     = v('marca');
+      _otroModeloCtrl.text    = v('modelo');
+      _otroSerieCtrl.text     = v('serie');
+      _otroAreaCtrl.text      = v('area');
+    }
+    setState(() {
+      _usarOtroEquipo     = true;
+      _equipoSeleccionado = null;
+    });
+  }
+
   @override
   void dispose() {
+    BorradorIncidencia.borrar();
     _descCtrl.dispose();
     _otroNombreCtrl.dispose();
     _otroCategoriaCtrl.dispose();
@@ -139,21 +270,29 @@ class _RegistrarIncidenciaEnfermeraScreenState
   }
 
   Future<void> _pickImage(ImageSource source) async {
-    final xfile = await _picker.pickImage(
-        source: source, imageQuality: 80, maxWidth: 1280);
-    if (xfile == null) return;
-    setState(() => _fotos.add(File(xfile.path)));
+    // La cámara es una pantalla propia (no sale de la app). La galería sí
+    // es otra app: por si Android cierra MedControl mientras tanto, se
+    // guarda un borrador para volver al formulario con todo lo escrito.
+    final esGaleria = source == ImageSource.gallery;
+    if (esGaleria) await _guardarBorrador();
+    File? foto;
+    try {
+      foto = await CamaraScreen.obtenerFoto(context, source);
+    } catch (_) {
+      if (mounted) _snack('No se pudo abrir la galería.');
+    } finally {
+      if (esGaleria) await BorradorIncidencia.borrar();
+    }
+    if (foto == null || !mounted) return;
+    setState(() => _fotos.add(foto!));
   }
 
-  // ── Firebase Storage ────────────────────────────────────────────────
+  // ── Subir fotos (Firestore, ver FotoService) ────────────────────────
   Future<List<String>> _subirFotos(String incidenciaId) async {
     final urls = <String>[];
-    for (var i = 0; i < _fotos.length; i++) {
-      final ref = FirebaseStorage.instance
-          .ref('incidencias/$incidenciaId/foto_$i.jpg');
-      final task = await ref.putFile(
-          _fotos[i], SettableMetadata(contentType: 'image/jpeg'));
-      urls.add(await task.ref.getDownloadURL());
+    for (final f in _fotos) {
+      urls.add(await FotoService.subir(f,
+          contexto: 'incidencias', refId: incidenciaId));
     }
     return urls;
   }
@@ -221,14 +360,59 @@ class _RegistrarIncidenciaEnfermeraScreenState
         'esOtroEquipo': _usarOtroEquipo,
       });
 
+      await _notificarBiomedicos(
+        incidenciaId: id,
+        equipo: (equipoData['nombre'] ?? 'Equipo').toString(),
+        area:   (equipoData['area'] ?? '').toString(),
+        tipo:   tipo,
+      );
+
       if (!mounted) return;
       setState(() => _enviando = false);
       _mostrarExito(id);
     } catch (e) {
       if (!mounted) return;
       setState(() => _enviando = false);
-      _snack('Error al guardar: ${e.toString()}');
+      _snack(mensajeErrorFirebase(e));
     }
+  }
+
+  /// Crea una notificación para cada biomédico activo. Si falla, la
+  /// incidencia ya quedó guardada, así que no se interrumpe el registro.
+  Future<void> _notificarBiomedicos({
+    required String incidenciaId,
+    required String equipo,
+    required String area,
+    required String tipo,
+  }) async {
+    try {
+      final db = FirebaseFirestore.instance;
+      // Biomédicos (para atenderla) y gerencia (para seguimiento).
+      final destinatarios = await db
+          .collection('usuarios')
+          .where('rol', whereIn: [Roles.biomedico, Roles.gerente])
+          .get();
+      final batch = db.batch();
+      for (final u in destinatarios.docs) {
+        final data = u.data();
+        if (data['estado'] == 'inactivo' || data['activo'] == false) continue;
+        final esGerente = data['rol'] == Roles.gerente;
+        batch.set(
+          db.collection('notificaciones').doc(u.id).collection('items').doc(),
+          {
+            'titulo':       esGerente
+                ? 'Incidencia registrada: $equipo'
+                : 'Nueva solicitud: $equipo',
+            'cuerpo':       '$tipo${area.isNotEmpty ? ' — $area' : ''}',
+            'tipo':         esGerente ? 'incidencia' : 'asignacion',
+            'incidenciaId': incidenciaId,
+            'leido':        false,
+            'timestamp':    FieldValue.serverTimestamp(),
+          },
+        );
+      }
+      await batch.commit();
+    } catch (_) {}
   }
 
   void _mostrarExito(String id) {
@@ -304,13 +488,19 @@ class _RegistrarIncidenciaEnfermeraScreenState
           _equipoSeleccionado = eq;
           _usarOtroEquipo     = false;
         }),
-        onOtroEquipo: () => setState(() {
-          _usarOtroEquipo     = true;
-          _equipoSeleccionado = null;
-        }),
+        onOtroEquipo: _activarOtroEquipo,
       ),
     );
   }
+
+  /// El equipo escaneado sigue siendo el elegido (no se cambió de equipo).
+  bool get _equipoVerificado =>
+      _equipoEscaneado != null &&
+      !_usarOtroEquipo &&
+      identical(_equipoSeleccionado, _equipoEscaneado);
+
+  /// Número de sección: sin la sección "Equipo médico", las demás suben uno.
+  int _n(int seccion) => _equipoVerificado ? seccion - 1 : seccion;
 
   @override
   Widget build(BuildContext context) {
@@ -328,21 +518,41 @@ class _RegistrarIncidenciaEnfermeraScreenState
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // ── 1. Equipo ───────────────────────────────────────────
-            _SectionHeader('1. Equipo médico', Icons.medical_services_outlined),
-            const SizedBox(height: 10),
-            _EquipoSelector(
-              equipoSeleccionado: _equipoSeleccionado,
-              usarOtroEquipo:     _usarOtroEquipo,
-              onTap:              _seleccionarEquipo,
-            ),
+            // ── Equipo escaneado y verificado: solo su recuadro (el nombre
+            //    no se repite) y, debajo, un botón discreto para cambiarlo ──
+            if (_equipoVerificado) ...[
+              _EquipoEscaneadoBanner(equipo: _equipoEscaneado!),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _seleccionarEquipo,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.textSecondary,
+                    textStyle: const TextStyle(fontSize: 12),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('¿Otro equipo médico?'),
+                ),
+              ),
+            ] else ...[
+              // ── 1. Equipo ─────────────────────────────────────────
+              _SectionHeader('1. Equipo médico', Icons.medical_services_outlined),
+              const SizedBox(height: 10),
+              _EquipoSelector(
+                equipoSeleccionado: _equipoSeleccionado,
+                usarOtroEquipo:     _usarOtroEquipo,
+                nombreOtroEquipo:   _otroNombreCtrl.text.trim(),
+                onTap:              _seleccionarEquipo,
+              ),
+            ],
 
             if (_usarOtroEquipo) ...[
               const SizedBox(height: 14),
               _buildCard(
                 child: Column(
                   children: [
-                    _buildField(_otroNombreCtrl,    'Nombre del equipo *',         required: true),
+                    _buildField(_otroNombreCtrl,    'Nombre del equipo *',         required: true,
+                        onChanged: (_) => setState(() {})),
                     _buildField(_otroCategoriaCtrl, 'Categoría / Tipo',            required: false),
                     _buildField(_otroMarcaCtrl,     'Marca',                       required: false),
                     _buildField(_otroModeloCtrl,    'Modelo',                      required: false),
@@ -355,10 +565,10 @@ class _RegistrarIncidenciaEnfermeraScreenState
               ),
             ],
 
-            const SizedBox(height: 20),
+            SizedBox(height: _equipoVerificado ? 8 : 20),
 
             // ── 2. Tipo ─────────────────────────────────────────────
-            _SectionHeader('2. Tipo de incidencia', Icons.category_outlined),
+            _SectionHeader('${_n(2)}. Tipo de incidencia', Icons.category_outlined),
             const SizedBox(height: 10),
             _buildCard(
               child: Wrap(
@@ -389,7 +599,7 @@ class _RegistrarIncidenciaEnfermeraScreenState
             const SizedBox(height: 20),
 
             // ── 3. Descripción ──────────────────────────────────────
-            _SectionHeader('3. Descripción', Icons.description_outlined),
+            _SectionHeader('${_n(3)}. Descripción', Icons.description_outlined),
             const SizedBox(height: 10),
             _buildCard(
               child: TextFormField(
@@ -412,7 +622,7 @@ class _RegistrarIncidenciaEnfermeraScreenState
 
             // ── 4. Fotos ────────────────────────────────────────────
             _SectionHeader(
-                '4. Fotos (${_fotos.length}/$_maxFotos)',
+                '${_n(4)}. Fotos (${_fotos.length}/$_maxFotos)',
                 Icons.photo_camera_outlined),
             const SizedBox(height: 10),
             _buildCard(
@@ -524,12 +734,13 @@ class _RegistrarIncidenciaEnfermeraScreenState
       );
 
   Widget _buildField(TextEditingController ctrl, String label,
-      {required bool required, int maxLines = 1}) =>
+      {required bool required, int maxLines = 1, ValueChanged<String>? onChanged}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: TextFormField(
           controller: ctrl,
           maxLines: maxLines,
+          onChanged: onChanged,
           validator: required
               ? (v) => (v == null || v.trim().isEmpty) ? 'Campo requerido' : null
               : null,
@@ -612,11 +823,13 @@ class _TipoChip extends StatelessWidget {
 class _EquipoSelector extends StatelessWidget {
   final Map<String, dynamic>? equipoSeleccionado;
   final bool usarOtroEquipo;
+  final String? nombreOtroEquipo;
   final VoidCallback onTap;
   const _EquipoSelector({
     required this.equipoSeleccionado,
     required this.usarOtroEquipo,
     required this.onTap,
+    this.nombreOtroEquipo,
   });
 
   @override
@@ -631,27 +844,34 @@ class _EquipoSelector extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: AppColors.accent, width: 1.5),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.device_unknown_outlined,
+              const Icon(Icons.device_unknown_outlined,
                   color: AppColors.accent, size: 28),
-              SizedBox(width: 14),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Otro equipo',
+                    const Text('Otro equipo (no registrado)',
                         style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: AppColors.textPrimary,
                             fontSize: 15)),
-                    Text('Completa los datos del equipo abajo',
+                    if (nombreOtroEquipo != null &&
+                        nombreOtroEquipo!.isNotEmpty)
+                      Text(nombreOtroEquipo!,
+                          style: const TextStyle(
+                              color: AppColors.accent,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13)),
+                    const Text('Completa o corrige los datos del equipo abajo',
                         style: TextStyle(
                             color: AppColors.textSecondary, fontSize: 12)),
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, color: AppColors.textSecondary),
+              const Icon(Icons.chevron_right, color: AppColors.textSecondary),
             ],
           ),
         ),
@@ -727,6 +947,63 @@ class _EquipoSelector extends StatelessWidget {
             Icon(Icons.chevron_right, color: AppColors.textSecondary),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ── Banner: equipo verificado por QR ────────────────────────────────
+class _EquipoEscaneadoBanner extends StatelessWidget {
+  final Map<String, dynamic> equipo;
+  const _EquipoEscaneadoBanner({required this.equipo});
+
+  @override
+  Widget build(BuildContext context) {
+    String v(String k) => (equipo[k] ?? '').toString().trim();
+    final detalles = [
+      if (v('marca').isNotEmpty)  v('marca'),
+      if (v('modelo').isNotEmpty) v('modelo'),
+      if (v('serie').isNotEmpty)  'Serie ${v('serie')}',
+      if (v('area').isNotEmpty)   v('area'),
+    ].join(' · ');
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFECFDF5),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.resolved, width: 1.5),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.qr_code_scanner_rounded,
+              color: AppColors.resolved, size: 30),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Equipo escaneado',
+                    style: TextStyle(
+                        color: AppColors.resolved,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(v('nombre').isEmpty ? 'Equipo médico' : v('nombre'),
+                    style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold)),
+                if (detalles.isNotEmpty)
+                  Text(detalles,
+                      style: const TextStyle(
+                          color: AppColors.textSecondary, fontSize: 12)),
+              ],
+            ),
+          ),
+          const Icon(Icons.verified_rounded,
+              color: AppColors.resolved, size: 22),
+        ],
       ),
     );
   }
@@ -846,12 +1123,19 @@ class _EquipoSelectorSheetState extends State<_EquipoSelectorSheet> {
 
                 final docs = snap.data?.docs ?? [];
                 if (docs.isEmpty) {
-                  return _DemoEquipos(
-                    query:          _query,
-                    onSeleccionado: (eq) {
-                      Navigator.pop(ctx);
-                      widget.onSeleccionado(eq);
-                    },
+                  // Sin equipos inventados: se usa "Otro equipo" mientras
+                  // el administrador no registre el inventario.
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Aún no hay equipos registrados.\n'
+                        'Cierra esta lista y usa la opción "Otro equipo", '
+                        'o pide al administrador que registre el inventario.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppColors.textSecondary),
+                      ),
+                    ),
                   );
                 }
 
@@ -903,58 +1187,6 @@ class _EquipoSelectorSheetState extends State<_EquipoSelectorSheet> {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Demo cuando Firestore no tiene equipos registrados aún
-class _DemoEquipos extends StatelessWidget {
-  final String query;
-  final void Function(Map<String, dynamic>) onSeleccionado;
-
-  static const _lista = [
-    {'id': 'EQ001', 'nombre': 'Monitor de Signos Vitales', 'marca': 'Mindray', 'modelo': 'MEC-1200',   'serie': 'SV2024001', 'area': 'UCI'},
-    {'id': 'EQ002', 'nombre': 'Desfibrilador',             'marca': 'Zoll',    'modelo': 'AED Plus',   'serie': 'DF2024002', 'area': 'Urgencias'},
-    {'id': 'EQ003', 'nombre': 'Ventilador Mecánico',       'marca': 'Dräger',  'modelo': 'Evita 4',    'serie': 'VM2024003', 'area': 'UCI'},
-    {'id': 'EQ004', 'nombre': 'Bomba de Infusión',         'marca': 'BD',      'modelo': 'Alaris 8015','serie': 'BI2024004', 'area': 'Medicina Interna'},
-    {'id': 'EQ005', 'nombre': 'Electrocardiógrafo',        'marca': 'GE',      'modelo': 'MAC 5500',   'serie': 'EC2024005', 'area': 'Cardiología'},
-    {'id': 'EQ006', 'nombre': 'Ecógrafo',                  'marca': 'Philips', 'modelo': 'Affiniti 50','serie': 'US2024006', 'area': 'Radiología'},
-    {'id': 'EQ007', 'nombre': 'Incubadora Neonatal',       'marca': 'Dräger',  'modelo': 'Caleo',      'serie': 'IN2024007', 'area': 'Neonatología'},
-    {'id': 'EQ008', 'nombre': 'Mesa Quirúrgica',           'marca': 'Trumpf',  'modelo': 'TruSystem',  'serie': 'MQ2024008', 'area': 'Quirófano'},
-    {'id': 'EQ009', 'nombre': 'Lámpara Quirúrgica',        'marca': 'Maquet',  'modelo': 'LED 150',    'serie': 'LQ2024009', 'area': 'Quirófano'},
-    {'id': 'EQ010', 'nombre': 'Aspirador Quirúrgico',      'marca': 'Medela',  'modelo': 'Dominant',   'serie': 'AS2024010', 'area': 'Quirófano'},
-  ];
-
-  const _DemoEquipos({required this.query, required this.onSeleccionado});
-
-  @override
-  Widget build(BuildContext context) {
-    final filtrados = query.isEmpty
-        ? _lista
-        : _lista.where((e) =>
-            e['nombre']!.toLowerCase().contains(query) ||
-            e['area']!.toLowerCase().contains(query)).toList();
-
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      itemCount: filtrados.length,
-      itemBuilder: (_, i) {
-        final eq = filtrados[i];
-        return ListTile(
-          onTap: () => onSeleccionado(Map<String, dynamic>.from(eq)),
-          leading: const CircleAvatar(
-            backgroundColor: Color(0xFFEEF2FF),
-            child: Icon(Icons.medical_services_outlined,
-                color: AppColors.primary, size: 20),
-          ),
-          title: Text(eq['nombre']!),
-          subtitle: Text('${eq['marca']} · ${eq['area']}',
-              style: const TextStyle(fontSize: 12)),
-          trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10)),
-        );
-      },
     );
   }
 }

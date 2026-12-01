@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import '../../config/app_colors.dart';
+import '../../config/roles.dart';
 
 // ═══════════════════════════════════════════════════════════════════════
 //  GESTIÓN DE USUARIOS
 // ═══════════════════════════════════════════════════════════════════════
 class GestionUsuariosScreen extends StatefulWidget {
-  const GestionUsuariosScreen({super.key});
+  /// Filtro con el que abre (p. ej. desde el panel del administrador).
+  final String filtroInicial;
+  const GestionUsuariosScreen({super.key, this.filtroInicial = 'Todos'});
 
   @override
   State<GestionUsuariosScreen> createState() => _GestionUsuariosScreenState();
@@ -16,19 +20,45 @@ class GestionUsuariosScreen extends StatefulWidget {
 class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
   final _searchCtrl = TextEditingController();
   String _query  = '';
-  String _filtro = 'Todos';
+  late String _filtro = widget.filtroInicial;
 
-  static const _filtros = [
-    'Todos', 'Administrador', 'Biomédico', 'Enfermera',
-  ];
-
-  static const _roles = ['administrador', 'biomedico', 'enfermera'];
-  static const _rolesLabel = ['Administrador', 'Biomédico', 'Enfermera'];
+  static const _filtros = ['Todos', ...Roles.todos];
 
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  // ── Alta en Firebase Auth ───────────────────────────────────────────
+  // Se usa una instancia secundaria de Firebase para que crear la cuenta no
+  // cierre la sesión del administrador. La contraseña inicial la define el
+  // administrador; el usuario puede cambiarla con "¿Olvidaste tu contraseña?".
+  Future<String> _crearCuentaAuth(String email, String password) async {
+    final app = await Firebase.initializeApp(
+      name: 'alta-usuario-${DateTime.now().millisecondsSinceEpoch}',
+      options: Firebase.app().options,
+    );
+    try {
+      final auth = FirebaseAuth.instanceFor(app: app);
+      final cred = await auth.createUserWithEmailAndPassword(
+        email:    email,
+        password: password,
+      );
+      await auth.signOut();
+      return cred.user!.uid;
+    } finally {
+      await app.delete();
+    }
+  }
+
+  String _mensajeErrorAuth(String code) {
+    switch (code) {
+      case 'email-already-in-use': return 'Ya existe una cuenta con este correo.';
+      case 'invalid-email':        return 'El formato del correo no es válido.';
+      case 'weak-password':        return 'La contraseña es demasiado débil (mín. 6 caracteres).';
+      default:                     return 'No se pudo crear la cuenta ($code).';
+    }
   }
 
   // ── Crear o editar usuario ──────────────────────────────────────────
@@ -37,7 +67,9 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
     final correoCtrl   = TextEditingController(text: data?['correo'] ?? data?['email'] ?? '');
     final telefonoCtrl = TextEditingController(text: data?['telefono'] ?? '');
     final hospitalCtrl = TextEditingController(text: data?['hospital'] ?? '');
-    String rolSel      = data?['rol'] ?? 'enfermera';
+    final passCtrl     = TextEditingController();
+    bool verPass       = false;
+    String rolSel      = Roles.normalizar(data?['rol'] as String?);
     String estadoSel   = data?['estado'] ?? 'activo';
     final formKey      = GlobalKey<FormState>();
     bool guardando     = false;
@@ -83,6 +115,43 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                       if (!v!.contains('@')) return 'Correo inválido';
                       return null;
                     }, tipo: TextInputType.emailAddress),
+                  if (docId == null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: TextFormField(
+                        controller:  passCtrl,
+                        obscureText: !verPass,
+                        validator: (v) {
+                          if (v == null || v.isEmpty) return 'Requerido';
+                          if (v.length < 6) return 'Mínimo 6 caracteres';
+                          return null;
+                        },
+                        decoration: InputDecoration(
+                          labelText:  'Contraseña inicial',
+                          prefixIcon: const Icon(Icons.lock_outline,
+                              size: 20, color: AppColors.primary),
+                          suffixIcon: IconButton(
+                            icon: Icon(verPass
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined),
+                            onPressed: () => setModal(() => verPass = !verPass),
+                          ),
+                          filled:    true,
+                          fillColor: AppColors.background,
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide.none),
+                          enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(color: AppColors.divider)),
+                          focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(color: AppColors.primary)),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                        ),
+                      ),
+                    ),
                   _campo(telefonoCtrl,'Teléfono', Icons.phone_outlined, null, tipo: TextInputType.phone),
                   _campo(hospitalCtrl,'Hospital / Clínica', Icons.local_hospital_outlined, null),
 
@@ -93,19 +162,30 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
-                    children: List.generate(_roles.length, (i) {
-                      final sel = rolSel == _roles[i];
+                    runSpacing: 8,
+                    children: Roles.todos.map((rol) {
+                      final sel = rolSel == rol;
                       return ChoiceChip(
-                        label: Text(_rolesLabel[i]),
+                        label: Text(Roles.label(rol)),
                         selected: sel,
                         selectedColor: AppColors.primary,
                         labelStyle: TextStyle(
                             color: sel ? Colors.white : AppColors.textPrimary,
                             fontSize: 13),
-                        onSelected: (_) => setModal(() => rolSel = _roles[i]),
+                        onSelected: (_) => setModal(() => rolSel = rol),
                       );
-                    }),
+                    }).toList(),
                   ),
+                  if (docId == null) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Se creará la cuenta de acceso con esta contraseña. '
+                      'Compártela con el usuario; luego podrá cambiarla con '
+                      '"¿Olvidaste tu contraseña?".',
+                      style: TextStyle(
+                          color: AppColors.textSecondary, fontSize: 12),
+                    ),
+                  ],
                   const SizedBox(height: 16),
 
                   // Estado
@@ -145,16 +225,22 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                                   'telefono': telefonoCtrl.text.trim(),
                                   'hospital': hospitalCtrl.text.trim(),
                                   'rol':      rolSel,
-                                  'cargo':    _rolesLabel[_roles.indexOf(rolSel)],
+                                  'cargo':    Roles.label(rolSel),
                                   'estado':   estadoSel,
                                 };
                                 if (docId == null) {
-                                  dataToSave['correo'] = correoCtrl.text.trim();
-                                  dataToSave['email']  = correoCtrl.text.trim();
+                                  final email = correoCtrl.text.trim();
+                                  final uid   = await _crearCuentaAuth(email, passCtrl.text);
+                                  dataToSave['uid']    = uid;
+                                  dataToSave['correo'] = email;
+                                  dataToSave['email']  = email;
                                   dataToSave['fechaCreacion'] = DateTime.now().toIso8601String();
+                                  // El perfil usa el UID de Auth como ID, que es
+                                  // como lo buscan login y splash.
                                   await FirebaseFirestore.instance
                                       .collection('usuarios')
-                                      .add(dataToSave);
+                                      .doc(uid)
+                                      .set(dataToSave);
                                 } else {
                                   await FirebaseFirestore.instance
                                       .collection('usuarios')
@@ -166,19 +252,21 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(docId == null
-                                          ? 'Usuario creado exitosamente'
+                                          ? 'Usuario creado. Ya puede iniciar sesión.'
                                           : 'Usuario actualizado'),
                                       backgroundColor: AppColors.resolved,
                                       behavior: SnackBarBehavior.floating,
                                     ),
                                   );
                                 }
-                              } catch (_) {
+                              } catch (e) {
                                 setModal(() => guardando = false);
                                 if (ctx2.mounted) {
                                   ScaffoldMessenger.of(ctx2).showSnackBar(
-                                    const SnackBar(
-                                        content: Text('Error al guardar'),
+                                    SnackBar(
+                                        content: Text(e is FirebaseAuthException
+                                            ? _mensajeErrorAuth(e.code)
+                                            : 'Error al guardar'),
                                         backgroundColor: AppColors.error,
                                         behavior: SnackBarBehavior.floating),
                                   );
@@ -248,7 +336,10 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Eliminar usuario'),
-        content: Text('¿Eliminar a "$nombre"? Esta acción no se puede deshacer.'),
+        content: Text(
+            '¿Eliminar el perfil de "$nombre"? Perderá el acceso a MedControl. '
+            'La cuenta de acceso (Firebase Auth) debe eliminarse desde la consola '
+            'de Firebase. Esta acción no se puede deshacer.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -277,6 +368,27 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
         ],
       ),
     );
+  }
+
+  // ── Enviar correo para (re)definir contraseña ───────────────────────
+  Future<void> _enviarResetPassword(String email) async {
+    String msg;
+    Color color = AppColors.resolved;
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      msg = 'Correo enviado a $email. Revisa también la carpeta de spam.';
+    } on FirebaseAuthException catch (e) {
+      color = AppColors.error;
+      msg = e.code == 'user-not-found'
+          ? 'Este usuario no tiene cuenta de acceso. Elimínalo y créalo de nuevo.'
+          : 'No se pudo enviar el correo (${e.code}).';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: color,
+      behavior: SnackBarBehavior.floating,
+    ));
   }
 
   // ── Toggle estado ───────────────────────────────────────────────────
@@ -363,7 +475,7 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                       border: Border.all(
                           color: sel ? AppColors.primary : AppColors.divider),
                     ),
-                    child: Text(f,
+                    child: Text(f == 'Todos' ? f : Roles.label(f),
                         style: TextStyle(
                             color: sel ? Colors.white : AppColors.textPrimary,
                             fontSize: 13,
@@ -391,12 +503,11 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                   final data    = d.data();
                   final nombre  = (data['nombre']  ?? '').toString().toLowerCase();
                   final correo  = (data['correo']  ?? data['email'] ?? '').toString().toLowerCase();
-                  final rol     = (data['rol']     ?? '').toString().toLowerCase();
+                  final rol     = Roles.dePerfil(data);
                   final matchQ  = _query.isEmpty ||
                       nombre.contains(_query) ||
                       correo.contains(_query);
-                  final matchF  = _filtro == 'Todos' ||
-                      rol.contains(_filtro.toLowerCase());
+                  final matchF  = _filtro == 'Todos' || rol == _filtro;
                   return matchQ && matchF;
                 }).toList();
 
@@ -431,6 +542,8 @@ class _GestionUsuariosScreenState extends State<GestionUsuariosScreen> {
                       onEditar:   () => _abrirFormulario(data: data, docId: id),
                       onEliminar: () => _confirmarEliminar(id, data['nombre'] ?? ''),
                       onToggle:   () => _toggleEstado(id, data['estado'] ?? 'activo'),
+                      onResetPassword: () => _enviarResetPassword(
+                          (data['email'] ?? data['correo'] ?? '').toString()),
                     );
                   },
                 );
@@ -448,7 +561,7 @@ class _UsuarioCard extends StatelessWidget {
   final Map<String, dynamic> data;
   final String docId;
   final bool esYo;
-  final VoidCallback onEditar, onEliminar, onToggle;
+  final VoidCallback onEditar, onEliminar, onToggle, onResetPassword;
 
   const _UsuarioCard({
     required this.data,
@@ -457,21 +570,19 @@ class _UsuarioCard extends StatelessWidget {
     required this.onEditar,
     required this.onEliminar,
     required this.onToggle,
+    required this.onResetPassword,
   });
 
   Color get _rolColor {
-    final r = (data['rol'] ?? '').toString().toLowerCase();
-    if (r.contains('admin'))     return const Color(0xFF7C3AED);
-    if (r.contains('biomedico')) return AppColors.primary;
-    return AppColors.accent;
+    switch (Roles.dePerfil(data)) {
+      case Roles.administrador: return const Color(0xFF7C3AED);
+      case Roles.biomedico:     return AppColors.primary;
+      case Roles.gerente:       return const Color(0xFFF59E0B);
+      default:                  return AppColors.accent;
+    }
   }
 
-  String get _rolLabel {
-    final r = (data['rol'] ?? '').toString().toLowerCase();
-    if (r.contains('admin'))     return 'Administrador';
-    if (r.contains('biomedico')) return 'Biomédico';
-    return 'Enfermera';
-  }
+  String get _rolLabel => Roles.label(Roles.dePerfil(data));
 
   @override
   Widget build(BuildContext context) {
@@ -608,6 +719,7 @@ class _UsuarioCard extends StatelessWidget {
               onSelected: (v) {
                 if (v == 'editar')   onEditar();
                 if (v == 'toggle')   onToggle();
+                if (v == 'reset')    onResetPassword();
                 if (v == 'eliminar') onEliminar();
               },
               itemBuilder: (_) => [
@@ -617,6 +729,13 @@ class _UsuarioCard extends StatelessWidget {
                       Icon(Icons.edit_outlined, size: 18),
                       SizedBox(width: 8),
                       Text('Editar'),
+                    ])),
+                const PopupMenuItem(
+                    value: 'reset',
+                    child: Row(children: [
+                      Icon(Icons.lock_reset_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('Enviar correo de contraseña'),
                     ])),
                 PopupMenuItem(
                     value: 'toggle',

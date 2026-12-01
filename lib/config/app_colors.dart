@@ -8,6 +8,8 @@ abstract class AppColors {
   static const Color secondary    = Color(0xFF1E88E5);
   static const Color accent       = Color(0xFF00B8A9);
   static const Color accentDark   = Color(0xFF00897B);
+  // Fondo del ícono y del arranque (mismo valor que ic_launcher_background).
+  static const Color logoFondo    = Color(0xFF1C3455);
 
   // ── Backgrounds ──────────────────────────────────────────────────────
   static const Color background     = Color(0xFFF5F7FA);
@@ -25,6 +27,7 @@ abstract class AppColors {
   static const Color inProcess = Color(0xFF8B5CF6);   // En Proceso
   static const Color resolved  = Color(0xFF10B981);   // Resuelta
   static const Color error     = Color(0xFFEF4444);   // Error / Fuera de servicio
+  static const Color info      = Color(0xFF06B6D4);   // Reportes / Información
 
   // ── Utility ──────────────────────────────────────────────────────────
   static const Color divider = Color(0xFFE5E7EB);

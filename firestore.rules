@@ -1,0 +1,176 @@
+rules_version = '2';
+
+// ═══════════════════════════════════════════════════════════════════════
+//  MedControl — reglas de Cloud Firestore
+//  Desplegar con:  firebase deploy --only firestore:rules
+//
+//  El rol de cada usuario se lee de usuarios/{uid}.rol y solo un
+//  administrador puede asignarlo. El registro público únicamente puede
+//  crear perfiles con rol 'enfermera'.
+// ═══════════════════════════════════════════════════════════════════════
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function perfilPath() {
+      return /databases/$(database)/documents/usuarios/$(request.auth.uid);
+    }
+
+    function perfil() {
+      return get(perfilPath()).data;
+    }
+
+    // Usuario autenticado, con perfil y no desactivado.
+    function isStaff() {
+      return signedIn()
+          && exists(perfilPath())
+          && perfil().get('estado', 'activo') != 'inactivo'
+          && perfil().get('activo', true) != false;
+    }
+
+    function rol()         { return perfil().get('rol', ''); }
+    function isAdmin()     { return isStaff() && rol() == 'administrador'; }
+    function isBiomedico() { return isStaff() && rol() == 'biomedico'; }
+    function isEnfermera() { return isStaff() && rol() == 'enfermera'; }
+    function isTecnico()   { return isBiomedico() || isAdmin(); }
+
+    function soloCambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
+    }
+
+    // ── Usuarios ────────────────────────────────────────────────────────
+    match /usuarios/{uid} {
+      allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
+
+      // Registro público: solo el propio perfil y solo como enfermera.
+      allow create: if isAdmin()
+                    || (signedIn()
+                        && request.auth.uid == uid
+                        && request.resource.data.rol == 'enfermera'
+                        && request.resource.data.get('estado', 'activo') == 'activo'
+                        && request.resource.data.get('activo', true) == true);
+
+      // El usuario puede editar sus datos, pero nunca su rol ni su estado.
+      allow update: if isAdmin()
+                    || (isStaff()
+                        && request.auth.uid == uid
+                        && !request.resource.data.diff(resource.data).affectedKeys()
+                              .hasAny(['rol', 'estado', 'activo', 'uid', 'email', 'correo']));
+
+      allow delete: if isAdmin();
+    }
+
+    // ── Catálogos (solo administrador escribe) ──────────────────────────
+    match /hospitales/{id} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+
+    match /areas/{id} {
+      allow read: if isStaff();
+      allow write: if isAdmin();
+    }
+
+    // ── Equipos ─────────────────────────────────────────────────────────
+    match /equipos/{id} {
+      allow read: if isStaff();
+      allow create, delete: if isAdmin();
+      // El biomédico actualiza el estado del equipo al cerrar un mantenimiento.
+      allow update: if isTecnico();
+    }
+
+    // ── Incidencias ─────────────────────────────────────────────────────
+    match /incidencias/{id} {
+      // La enfermera solo ve las incidencias que ella registró.
+      allow read: if isStaff()
+                  && (!isEnfermera() || resource.data.enfermeraId == request.auth.uid);
+
+      allow create: if isEnfermera()
+                    && request.resource.data.enfermeraId == request.auth.uid
+                    && request.resource.data.estado == 'Pendiente';
+
+      allow update: if isTecnico();
+      allow delete: if isAdmin();
+    }
+
+    // ── Chat por incidencia ─────────────────────────────────────────────
+    match /chats/{incidenciaId}/mensajes/{msgId} {
+      function puedeVerChat() {
+        return isTecnico()
+            || (isEnfermera()
+                && get(/databases/$(database)/documents/incidencias/$(incidenciaId))
+                     .data.enfermeraId == request.auth.uid);
+      }
+
+      allow read: if puedeVerChat();
+      allow create: if puedeVerChat()
+                    && request.resource.data.remitenteId == request.auth.uid;
+      allow update: if puedeVerChat() && soloCambia(['leido']);
+    }
+
+    // ── Mantenimientos y repuestos ──────────────────────────────────────
+    match /mantenimientos/{id} {
+      allow read: if isStaff();
+      allow create, update: if isTecnico();
+      allow delete: if isAdmin();
+    }
+
+    match /repuestos/{id} {
+      allow read: if isStaff();
+      allow write: if isTecnico();
+    }
+
+    // ── Notificaciones por usuario ──────────────────────────────────────
+    match /notificaciones/{uid}/items/{id} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow update: if signedIn() && request.auth.uid == uid && soloCambia(['leido']);
+      allow create: if isStaff();
+    }
+
+    // ── Fotos (mientras Firebase Storage no esté activado) ──────────────
+    // Ver lib/services/foto_service.dart. Firestore limita cada documento
+    // a 1 MiB, lo que acota el tamaño de cada foto.
+    match /fotos/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+                    && request.resource.data.subidoPor == request.auth.uid
+                    && request.resource.data.contexto
+                         in ['incidencias', 'mantenimientos', 'chats', 'instalaciones']
+                    && (!(request.resource.data.contexto in ['mantenimientos', 'instalaciones'])
+                        || isTecnico());
+      allow delete: if isAdmin();
+    }
+
+    // ── Instalaciones de equipos ────────────────────────────────────────
+    // El biomédico registra (queda Pendiente), el administrador aprueba o
+    // rechaza, y la enfermera solo puede leer las aprobadas.
+    match /instalaciones/{id} {
+      allow read: if isStaff()
+                  && (!isEnfermera() || resource.data.estado == 'Aprobada');
+
+      allow create: if isBiomedico()
+                    && request.resource.data.registradoPor == request.auth.uid
+                    && request.resource.data.estado == 'Pendiente';
+
+      // Administrador: solo cambia los campos de revisión.
+      allow update: if (isAdmin()
+                        && request.resource.data.estado in ['Aprobada', 'Rechazada']
+                        && soloCambia(['estado', 'revisadoPor', 'revisadoNombre',
+                                       'fechaRevision', 'motivoRechazo']))
+                    // Biomédico: corrige la suya rechazada y la reenvía.
+                    || (isBiomedico()
+                        && resource.data.registradoPor == request.auth.uid
+                        && resource.data.estado == 'Rechazada'
+                        && request.resource.data.estado == 'Pendiente'
+                        && request.resource.data.registradoPor == request.auth.uid);
+
+      allow delete: if isAdmin();
+    }
+
+    // Todo lo demás queda cerrado por defecto.
+  }
+}
